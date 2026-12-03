@@ -18,7 +18,8 @@ const clientLists: [string, string][] = [
 ];
 
 const commitRef = import.meta.env.VITE_COMMIT_REF?.slice(0, 7);
-const appVersion = commitRef || `v${import.meta.env.VITE_APP_VERSION}`;
+// master deploys share the release's package version, so show the commit beside it
+const appVersion = `v${import.meta.env.VITE_APP_VERSION}${commitRef ? ` ${commitRef}` : ''}`;
 
 const StatusBar = () => {
   const account = useAccount();
