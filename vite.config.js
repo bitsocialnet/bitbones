@@ -1,5 +1,6 @@
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
@@ -8,17 +9,25 @@ import { VitePWA } from 'vite-plugin-pwa';
 const packageJson = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const appVersion = packageJson.version;
 const isProfilingBuild = process.env.REACT_PERF_PROFILE === '1';
-// Vercel sets VERCEL_GIT_COMMIT_SHA and GitHub Actions sets GITHUB_SHA; neither has the VITE_ prefix,
-// so the value only reaches the app through the define below. Local builds ask git, and a build from
-// a source tarball without .git simply shows no commit.
+// Read the checked-out commit from git. A source tarball has no .git and shows no commit, even when it
+// is extracted inside another repository: --show-prefix prints the path from the repository root to
+// this directory, which is empty only when this directory is itself the root.
 function readGitCommit() {
   try {
-    return execSync('git rev-parse HEAD', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    const [prefix, head] = execFileSync('git', ['rev-parse', '--show-prefix', 'HEAD'], {
+      cwd: fileURLToPath(new URL('.', import.meta.url)),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).split('\n');
+    return prefix === '' ? head : '';
   } catch {
     return '';
   }
 }
-const commitRef = process.env.VITE_COMMIT_REF || process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA || readGitCommit();
+// Vercel sets VERCEL_GIT_COMMIT_SHA and GitHub Actions sets GITHUB_SHA; neither has the VITE_ prefix,
+// so the value only reaches the app through the define below. GITHUB_SHA comes after git: on a
+// workflow_dispatch release retry it is the dispatching branch's commit, not the checked-out tag.
+const commitRef = process.env.VITE_COMMIT_REF || process.env.VERCEL_GIT_COMMIT_SHA || readGitCommit() || process.env.GITHUB_SHA || '';
 
 // Serve and emit /version.json, and expose the version to the app as an env value. Importing
 // package.json from src/ instead would inline the WHOLE manifest — every dependency and version —
