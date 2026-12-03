@@ -5,6 +5,7 @@ import { useAccount } from '@bitsocial/bitsocial-react-hooks';
 import { useProtocolLogRecording } from '../../hooks/use-protocol-log';
 import useErrors from '../../hooks/use-errors';
 import ErrorList from '../error-list';
+import appVersionLabel from '../../lib/app-version';
 import styles from './status-bar.module.css';
 
 // pkcOptions keys that list clients, with the label shown for their count
@@ -16,10 +17,6 @@ const clientLists: [string, string][] = [
   ['libp2pJsClientsOptions', 'libp2p-js'],
   ['pkcRpcClientsOptions', 'pkc rpc'],
 ];
-
-const commitRef = import.meta.env.VITE_COMMIT_REF?.slice(0, 7);
-// master deploys share the release's package version, so show the commit beside it
-const appVersion = `v${import.meta.env.VITE_APP_VERSION}${commitRef ? ` ${commitRef}` : ''}`;
 
 const StatusBar = () => {
   const account = useAccount();
@@ -49,7 +46,7 @@ const StatusBar = () => {
       )}
       <span className={styles.spacer} />
       <span>
-        pkc-js {import.meta.env.VITE_PKC_JS_VERSION} · hooks {import.meta.env.VITE_HOOKS_VERSION} · bitbones {appVersion}
+        pkc-js {import.meta.env.VITE_PKC_JS_VERSION} · hooks {import.meta.env.VITE_HOOKS_VERSION} · bitbones {appVersionLabel}
       </span>
     </footer>
   );
