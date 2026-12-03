@@ -1,3 +1,4 @@
+import { execSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
@@ -8,8 +9,16 @@ const packageJson = JSON.parse(readFileSync(new URL('./package.json', import.met
 const appVersion = packageJson.version;
 const isProfilingBuild = process.env.REACT_PERF_PROFILE === '1';
 // Vercel sets VERCEL_GIT_COMMIT_SHA and GitHub Actions sets GITHUB_SHA; neither has the VITE_ prefix,
-// so the value only reaches the app through the define below.
-const commitRef = process.env.VITE_COMMIT_REF || process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA || '';
+// so the value only reaches the app through the define below. Local builds ask git, and a build from
+// a source tarball without .git simply shows no commit.
+function readGitCommit() {
+  try {
+    return execSync('git rev-parse HEAD', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  } catch {
+    return '';
+  }
+}
+const commitRef = process.env.VITE_COMMIT_REF || process.env.VERCEL_GIT_COMMIT_SHA || process.env.GITHUB_SHA || readGitCommit();
 
 // Serve and emit /version.json, and expose the version to the app as an env value. Importing
 // package.json from src/ instead would inline the WHOLE manifest — every dependency and version —
