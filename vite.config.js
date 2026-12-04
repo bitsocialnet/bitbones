@@ -1,4 +1,6 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
@@ -7,7 +9,25 @@ import { VitePWA } from 'vite-plugin-pwa';
 const packageJson = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const appVersion = packageJson.version;
 const isProfilingBuild = process.env.REACT_PERF_PROFILE === '1';
-const commitRef = process.env.VITE_COMMIT_REF || process.env.VERCEL_GIT_COMMIT_SHA || '';
+// Read the checked-out commit from git. A source tarball has no .git and shows no commit, even when it
+// is extracted inside another repository: --show-prefix prints the path from the repository root to
+// this directory, which is empty only when this directory is itself the root.
+function readGitCommit() {
+  try {
+    const [prefix, head] = execFileSync('git', ['rev-parse', '--show-prefix', 'HEAD'], {
+      cwd: fileURLToPath(new URL('.', import.meta.url)),
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).split('\n');
+    return prefix === '' ? head : '';
+  } catch {
+    return '';
+  }
+}
+// Vercel sets VERCEL_GIT_COMMIT_SHA and GitHub Actions sets GITHUB_SHA; neither has the VITE_ prefix,
+// so the value only reaches the app through the define below. GITHUB_SHA comes after git: on a
+// workflow_dispatch release retry it is the dispatching branch's commit, not the checked-out tag.
+const commitRef = process.env.VITE_COMMIT_REF || process.env.VERCEL_GIT_COMMIT_SHA || readGitCommit() || process.env.GITHUB_SHA || '';
 
 // Serve and emit /version.json, and expose the version to the app as an env value. Importing
 // package.json from src/ instead would inline the WHOLE manifest — every dependency and version —
@@ -40,6 +60,7 @@ function appVersionMetadataPlugin() {
 export default defineConfig({
   define: {
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion),
+    'import.meta.env.VITE_COMMIT_REF': JSON.stringify(commitRef),
     // shown in the status bar, the dependencies are pinned to exact versions
     'import.meta.env.VITE_PKC_JS_VERSION': JSON.stringify(packageJson.dependencies['@pkcprotocol/pkc-js']),
     'import.meta.env.VITE_HOOKS_VERSION': JSON.stringify(packageJson.dependencies['@bitsocial/bitsocial-react-hooks']),

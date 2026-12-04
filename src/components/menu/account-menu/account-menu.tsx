@@ -3,9 +3,7 @@ import { useFloating, autoUpdate, offset, flip, shift, useDismiss, useRole, useC
 import styles from './account-menu.module.css';
 import { useAccount, useAccounts, createAccount, setActiveAccount } from '@bitsocial/bitsocial-react-hooks';
 import { Link } from 'react-router-dom';
-const commitRef = import.meta.env.VITE_COMMIT_REF?.slice(0, 7);
-// injected by vite.config.js — importing package.json here would inline the whole manifest
-const version = commitRef || `v${import.meta.env.VITE_APP_VERSION}`;
+import appVersionLabel from '../../../lib/app-version';
 
 interface MenuProps {
   onMenuLinkClick: () => void;
@@ -67,7 +65,7 @@ const Menu = ({ onMenuLinkClick }: MenuProps) => {
           about
         </div>
       </Link>
-      <div className={styles.version}>{version}</div>
+      <div className={styles.version}>{appVersionLabel}</div>
     </div>
   );
 };
