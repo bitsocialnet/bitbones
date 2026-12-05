@@ -292,7 +292,7 @@ function Post() {
           )}
           {archiveUrl && (
             <p>
-              <a href={archiveUrl} rel='noreferrer'>
+              <a href={archiveUrl} target='_blank' rel='noreferrer'>
                 Look up this post on 5archive
               </a>
             </p>

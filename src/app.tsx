@@ -20,7 +20,7 @@ import Inbox from './views/inbox';
 import Author from './views/author';
 import Communities from './views/communities';
 import CommunitySettings from './views/community-settings';
-import { useAccount } from '@bitsocial/bitsocial-react-hooks';
+import { useAccount, useListCommunities } from '@bitsocial/bitsocial-react-hooks';
 import styles from './app.module.css';
 import useTheme, { useCustomCss } from './hooks/use-theme';
 import { useWalletProofMigration } from './hooks/use-in-app-wallet';
@@ -57,16 +57,21 @@ const LegacyAuthorRedirect = () => {
   return <Navigate to={`/author/${authorAddress}${commentCid ? `/comment/${commentCid}` : ''}${search}`} replace />;
 };
 
+const LegacyCommunityRoute = ({ address }: { address: string }) => {
+  const localAddresses = useListCommunities();
+  if (localAddresses.includes(address)) {
+    return <Outlet />;
+  }
+  return (
+    <p>
+      <strong>{address}</strong> is a retired address. Open the community using its current .bso name or public key.
+    </p>
+  );
+};
+
 const CommunityRoute = () => {
   const { communityAddress } = useParams();
-  if (isLegacyCommunityName(communityAddress)) {
-    return (
-      <p>
-        <strong>{communityAddress}</strong> is a retired address. Open the community using its current .bso name or public key.
-      </p>
-    );
-  }
-  return <Outlet />;
+  return communityAddress && isLegacyCommunityName(communityAddress) ? <LegacyCommunityRoute address={communityAddress} /> : <Outlet />;
 };
 
 function App() {
