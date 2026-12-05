@@ -21,3 +21,9 @@ test('archive links use the exact CID and are scoped to retired community names'
   assert.equal(getLegacyCommunityArchiveUrl(oldAddress, `${cid}/other`), undefined);
   assert.equal(getLegacyCommunityArchiveUrl(oldAddress, `${cid}#different-content`), undefined);
 });
+
+test('a cached record permits case variants of its .eth name only', () => {
+  assert.equal(getLegacyCommunityArchiveUrl('MUSIC-posting.ETH', cid, oldAddress), `https://5archive.org/c/${cid}`);
+  assert.equal(getLegacyCommunityArchiveUrl('other-community.eth', cid, oldAddress), undefined);
+  assert.equal(getLegacyCommunityArchiveUrl(oldAddress, cid, 'music-posting.bso'), undefined);
+});
