@@ -3,7 +3,7 @@
 
 ### Community names and older links
 
-* Bitbones now uses the current Bitsocial name registry. Open public communities using their `.bso` name or public key. Older `.eth` post and reply links offer a direct link to the same post or reply on 5archive when available ([#57](https://github.com/bitsocialnet/bitbones/pull/57)).
+* bitbones now uses the current Bitsocial name registry. Open public communities using their `.bso` name or public key. Older `.eth` post and reply links offer a direct link to the same post or reply on 5archive when available ([#57](https://github.com/bitsocialnet/bitbones/pull/57)).
 * If a local `.eth` community's settings open blank after a reload, open its settings using the community's public key ([#58](https://github.com/bitsocialnet/bitbones/issues/58)).
 
 
