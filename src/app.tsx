@@ -118,8 +118,9 @@ function App() {
           <Route path='/subscriptions/:sortType?/:timeFilterName?' element={<Subscriptions />} />
 
           {/* community pages */}
+          {/* Locally owned communities can still be managed by a retired address. */}
+          <Route path='/:communityAddress/settings' element={<CommunitySettings />} />
           <Route element={<CommunityRoute />}>
-            <Route path='/:communityAddress/settings' element={<CommunitySettings />} />
             <Route path='/:communityAddress/catalog/:sortType?/:timeFilterName?' element={<CommunityCatalog />} />
             <Route path='/:communityAddress/:sortType?/:timeFilterName?' element={<Community />} />
           </Route>
