@@ -2,7 +2,7 @@ import { useMemo } from 'react';
 import type { CommunityIdentifier } from '@bitsocial/bitsocial-react-hooks';
 
 // bitsocial-react-hooks takes a CommunityIdentifier ({name} or {publicKey}) everywhere it used to
-// take a plain address string. Names always contain a dot ('askseedit.bso', 'music.eth'), public
+// take a plain address string. Names always contain a dot ('askseedit.bso'), public
 // keys never do, so the address itself tells us which field to use.
 const isLikelyCommunityName = (value: string): boolean => value.includes('.');
 

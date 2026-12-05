@@ -20,6 +20,7 @@ import useRepliesSortType from '../../hooks/use-replies-sort-type';
 import useCommentLabels from '../../hooks/use-comment-labels';
 import useStateString from '../../hooks/use-state-string';
 import { formatLoadError, getCommentLoadError } from '../../lib/load-errors';
+import { getLegacyCommunityArchiveUrl } from '../../lib/legacy-community-links';
 import useVerbose from '../../hooks/use-verbose';
 import useInspectedComment, { isSameComment } from '../../hooks/use-inspected-comment';
 import useInspectorAvailable from '../../hooks/use-inspector-available';
@@ -159,6 +160,7 @@ const Reply = ({ reply, updatedReply, tippingConfig, tipRivals }: ReplyProps) =>
 
 function Post() {
   const { commentCid, communityAddress } = useParams<{ communityAddress?: string; commentCid?: string }>();
+  const archiveUrl = getLegacyCommunityArchiveUrl(communityAddress, commentCid);
   let post: Comment = useComment({ commentCid });
 
   // handle pending mod or author edit
@@ -287,6 +289,13 @@ function Post() {
             <div className={[styles.stateString, styles.negative].join(' ')}>{formatLoadError(loadError)}</div>
           ) : (
             stateString && <div className={styles.stateString}>{stateString}</div>
+          )}
+          {archiveUrl && (
+            <p>
+              <a href={archiveUrl} rel='noreferrer'>
+                Look up this post on 5archive
+              </a>
+            </p>
           )}
         </div>
       </article>

@@ -30,6 +30,7 @@ import StatusBar from './components/status-bar';
 import Log from './views/log';
 import ChallengeModal from './components/challenge-modal';
 import PKC from '@pkcprotocol/pkc-js';
+import { isLegacyCommunityName } from './lib/legacy-community-links';
 import { feedSortTypes } from './lib/utils';
 
 // debug util
@@ -54,6 +55,18 @@ const LegacyAuthorRedirect = () => {
   const { authorAddress, commentCid } = useParams();
   const { search } = useLocation();
   return <Navigate to={`/author/${authorAddress}${commentCid ? `/comment/${commentCid}` : ''}${search}`} replace />;
+};
+
+const CommunityRoute = () => {
+  const { communityAddress } = useParams();
+  if (isLegacyCommunityName(communityAddress)) {
+    return (
+      <p>
+        <strong>{communityAddress}</strong> is a retired address. Open the community using its current .bso name or public key.
+      </p>
+    );
+  }
+  return <Outlet />;
 };
 
 function App() {
@@ -105,9 +118,11 @@ function App() {
           <Route path='/subscriptions/:sortType?/:timeFilterName?' element={<Subscriptions />} />
 
           {/* community pages */}
-          <Route path='/:communityAddress/settings' element={<CommunitySettings />} />
-          <Route path='/:communityAddress/catalog/:sortType?/:timeFilterName?' element={<CommunityCatalog />} />
-          <Route path='/:communityAddress/:sortType?/:timeFilterName?' element={<Community />} />
+          <Route element={<CommunityRoute />}>
+            <Route path='/:communityAddress/settings' element={<CommunitySettings />} />
+            <Route path='/:communityAddress/catalog/:sortType?/:timeFilterName?' element={<CommunityCatalog />} />
+            <Route path='/:communityAddress/:sortType?/:timeFilterName?' element={<Community />} />
+          </Route>
 
           {/* profile and settings pages */}
           <Route path='/inbox' element={<Inbox />} />
