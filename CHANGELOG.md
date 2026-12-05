@@ -1,3 +1,31 @@
+# [0.3.0](https://github.com/bitsocialnet/bitbones/compare/v0.2.0...v0.3.0) (2026-12-05)
+
+
+### Community names and older links
+
+* bitbones now uses the current Bitsocial name registry. Open public communities using their `.bso` name or public key. Older `.eth` post and reply links offer a direct link to the same post or reply on 5archive when available ([#57](https://github.com/bitsocialnet/bitbones/pull/57)).
+* If a local `.eth` community's settings open blank after a reload, open its settings using the community's public key ([#58](https://github.com/bitsocialnet/bitbones/issues/58)).
+
+
+### Bug Fixes
+
+* **comment line:** label a failed account comment as failed, not pending ([#44](https://github.com/bitsocialnet/bitbones/issues/44)) ([35639c3](https://github.com/bitsocialnet/bitbones/commit/35639c39b7f4011fc5915af17258cb375aa03877))
+* **errors:** list publish and edit errors with a copyable full error ([#50](https://github.com/bitsocialnet/bitbones/issues/50)) ([375b55f](https://github.com/bitsocialnet/bitbones/commit/375b55f0263b8b842cb950d8a140032902449f82)), closes [#39](https://github.com/bitsocialnet/bitbones/issues/39)
+* **load errors:** upgrade to bitsocial-react-hooks 0.3.1 and show failed loads ([#41](https://github.com/bitsocialnet/bitbones/issues/41)) ([5a018a6](https://github.com/bitsocialnet/bitbones/commit/5a018a66570fb2bc4e898f596bcb538b903effc5))
+* **menu:** show the build's commit hash beside the version ([#53](https://github.com/bitsocialnet/bitbones/issues/53)) ([e737103](https://github.com/bitsocialnet/bitbones/commit/e737103e0aaf5a76a57c1c9988efe2c4f1772d50))
+* **submit:** allow a title-only post ([#38](https://github.com/bitsocialnet/bitbones/issues/38)) ([22d79aa](https://github.com/bitsocialnet/bitbones/commit/22d79aa92fa7f6f954187228b5bf9907b2a88a47)), closes [#37](https://github.com/bitsocialnet/bitbones/issues/37)
+* **tipping:** validate the comment that carries a wallet proof ([#46](https://github.com/bitsocialnet/bitbones/issues/46)) ([35dd06f](https://github.com/bitsocialnet/bitbones/commit/35dd06fb7fab39451d0300106d43ece8367bd4e7))
+* **wallet proofs:** verify BSIP-22 proofs with the bitsocial-react-hooks validator ([#51](https://github.com/bitsocialnet/bitbones/issues/51)) ([61217e0](https://github.com/bitsocialnet/bitbones/commit/61217e01a014e09ece3af7388ff284622ad84482)), closes [#35](https://github.com/bitsocialnet/bitbones/issues/35)
+
+
+### Features
+
+* **analytics:** count bitbones.app visits with Vercel Web Analytics ([#45](https://github.com/bitsocialnet/bitbones/issues/45)) ([b80ab4c](https://github.com/bitsocialnet/bitbones/commit/b80ab4c0038e8628c5f939062d7b9c40b3cd565b))
+* **inbox:** show a verified tip as a tip notification ([#49](https://github.com/bitsocialnet/bitbones/issues/49)) ([36ab076](https://github.com/bitsocialnet/bitbones/commit/36ab0764c051754be4dc26af9494482adc2bd7b0))
+* **tipping:** tip comment authors from the in-app wallet under tipping/v1 ([#28](https://github.com/bitsocialnet/bitbones/issues/28)) ([57f78dc](https://github.com/bitsocialnet/bitbones/commit/57f78dca340db7d7b149fad769b444978436bf46))
+
+
+
 # [0.2.0](https://github.com/bitsocialnet/bitbones/compare/v0.1.0...v0.2.0) (2026-11-20)
 
 
