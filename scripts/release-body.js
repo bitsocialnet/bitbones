@@ -70,6 +70,7 @@ const introductions = {
     'This release introduces bitbones as a developer client for inspecting Bitsocial feeds, communities, posts, and runtime logs across web, desktop, and Android.',
   '0.2.0':
     'This release answers challenges in the keyed format that upgraded Bitsocial nodes require, so posts, replies, and votes keep working on communities whose nodes have upgraded.',
+  '0.3.0': 'This release adds in-app tipping, supports the current Bitsocial name registry, and offers archive links for older posts and replies.',
 };
 const introduction = introductions[version] ? `${introductions[version]}\n\n` : '';
 
