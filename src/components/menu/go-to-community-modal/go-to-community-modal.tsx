@@ -32,7 +32,7 @@ const GoToCommunity = () => {
 
   return (
     <div className={styles.goToCommunity}>
-      <input defaultValue={communityAddress} onChange={onChange} onKeyPress={go} placeholder='address.eth' />
+      <input defaultValue={communityAddress} onChange={onChange} onKeyPress={go} placeholder='.bso name or public key' />
       <button onClick={go}>go</button>
     </div>
   );

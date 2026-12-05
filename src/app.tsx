@@ -20,9 +20,10 @@ import Inbox from './views/inbox';
 import Author from './views/author';
 import Communities from './views/communities';
 import CommunitySettings from './views/community-settings';
-import { useAccount } from '@bitsocial/bitsocial-react-hooks';
+import { useAccount, useCommunity } from '@bitsocial/bitsocial-react-hooks';
 import styles from './app.module.css';
 import useTheme, { useCustomCss } from './hooks/use-theme';
+import { useCommunityIdentifier } from './hooks/use-community-identifier';
 import { useWalletProofMigration } from './hooks/use-in-app-wallet';
 import { useEffect } from 'react';
 import Topbar from './components/topbar';
@@ -30,6 +31,7 @@ import StatusBar from './components/status-bar';
 import Log from './views/log';
 import ChallengeModal from './components/challenge-modal';
 import PKC from '@pkcprotocol/pkc-js';
+import { isLegacyCommunityName } from './lib/legacy-community-links';
 import { feedSortTypes } from './lib/utils';
 
 // debug util
@@ -54,6 +56,30 @@ const LegacyAuthorRedirect = () => {
   const { authorAddress, commentCid } = useParams();
   const { search } = useLocation();
   return <Navigate to={`/author/${authorAddress}${commentCid ? `/comment/${commentCid}` : ''}${search}`} replace />;
+};
+
+interface LegacyCommunityRouteProps {
+  address: string;
+}
+
+const LegacyCommunityRoute = ({ address }: LegacyCommunityRouteProps) => {
+  // The feed and catalog own the lookup. The notice reads the same cached status.
+  const community = useCommunity({ community: useCommunityIdentifier(address), onlyIfCached: true });
+  return (
+    <>
+      {community.state === 'failed' && (
+        <p>
+          <strong>{address}</strong> could not be loaded. Open the community using its current .bso name or public key.
+        </p>
+      )}
+      <Outlet />
+    </>
+  );
+};
+
+const CommunityRoute = () => {
+  const { communityAddress } = useParams();
+  return communityAddress && isLegacyCommunityName(communityAddress) ? <LegacyCommunityRoute address={communityAddress} /> : <Outlet />;
 };
 
 function App() {
@@ -105,9 +131,12 @@ function App() {
           <Route path='/subscriptions/:sortType?/:timeFilterName?' element={<Subscriptions />} />
 
           {/* community pages */}
+          {/* Locally owned communities can still be managed by a retired address. */}
           <Route path='/:communityAddress/settings' element={<CommunitySettings />} />
-          <Route path='/:communityAddress/catalog/:sortType?/:timeFilterName?' element={<CommunityCatalog />} />
-          <Route path='/:communityAddress/:sortType?/:timeFilterName?' element={<Community />} />
+          <Route element={<CommunityRoute />}>
+            <Route path='/:communityAddress/catalog/:sortType?/:timeFilterName?' element={<CommunityCatalog />} />
+            <Route path='/:communityAddress/:sortType?/:timeFilterName?' element={<Community />} />
+          </Route>
 
           {/* profile and settings pages */}
           <Route path='/inbox' element={<Inbox />} />

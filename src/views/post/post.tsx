@@ -1,5 +1,5 @@
 import { useEffect, useState, type MouseEvent } from 'react';
-import { Link, useNavigate, useParams } from 'react-router-dom';
+import { Link, useLocation, useNavigate, useParams } from 'react-router-dom';
 import { useComment, useEditedComment, useAccountComment, useReplies, useBlock, useAuthorAddress } from '@bitsocial/bitsocial-react-hooks';
 import type { Comment } from '@bitsocial/bitsocial-react-hooks';
 import utils from '../../lib/utils';
@@ -20,6 +20,7 @@ import useRepliesSortType from '../../hooks/use-replies-sort-type';
 import useCommentLabels from '../../hooks/use-comment-labels';
 import useStateString from '../../hooks/use-state-string';
 import { formatLoadError, getCommentLoadError } from '../../lib/load-errors';
+import { getLegacyCommunityArchiveUrl } from '../../lib/legacy-community-links';
 import useVerbose from '../../hooks/use-verbose';
 import useInspectedComment, { isSameComment } from '../../hooks/use-inspected-comment';
 import useInspectorAvailable from '../../hooks/use-inspector-available';
@@ -157,8 +158,14 @@ const Reply = ({ reply, updatedReply, tippingConfig, tipRivals }: ReplyProps) =>
   );
 };
 
+interface ArchiveReplyLocationState {
+  archiveReplyCid?: string;
+}
+
 function Post() {
   const { commentCid, communityAddress } = useParams<{ communityAddress?: string; commentCid?: string }>();
+  const { state } = useLocation();
+  const archivedCid = (state as ArchiveReplyLocationState | null)?.archiveReplyCid ?? commentCid;
   let post: Comment = useComment({ commentCid });
 
   // handle pending mod or author edit
@@ -191,17 +198,35 @@ function Post() {
     window.scrollTo(0, 0);
   }, []);
 
-  // redirect to parent post if any
+  const archiveUrl = getLegacyCommunityArchiveUrl(communityAddress, archivedCid, post?.communityAddress);
+  const archiveLink = archiveUrl && (
+    <p>
+      <a href={archiveUrl} target='_blank' rel='noreferrer'>
+        Look up this post on 5archive
+      </a>
+    </p>
+  );
+  const archiveReplyCid = archiveUrl ? archivedCid : undefined;
+
+  // The parent thread still needs the originally requested reply's archive permalink.
   const navigate = useNavigate();
   useEffect(() => {
     if (post?.postCid && post?.postCid !== post?.cid) {
-      navigate(`/${post?.communityAddress}/comment/${post?.postCid}`, { replace: true });
+      navigate(`/${post?.communityAddress}/comment/${post?.postCid}`, {
+        replace: true,
+        state: archiveReplyCid ? { archiveReplyCid } : undefined,
+      });
     }
-  }, [post?.postCid, post?.communityAddress, post?.cid, navigate]);
+  }, [post?.postCid, post?.communityAddress, post?.cid, archiveReplyCid, navigate]);
 
   // invalid community
   if (post?.communityAddress && communityAddress !== post?.communityAddress) {
-    return 'wrong community address';
+    return (
+      <>
+        wrong community address
+        {archiveLink}
+      </>
+    );
   }
 
   // useComment always returns an object (state, refresh, errors...), so a loaded field tells a fetched post apart
@@ -288,6 +313,7 @@ function Post() {
           ) : (
             stateString && <div className={styles.stateString}>{stateString}</div>
           )}
+          {archiveLink}
         </div>
       </article>
       <div className={styles.replies}>

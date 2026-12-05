@@ -18,7 +18,7 @@ const getProviderLabel = (provider) => {
 };
 
 // .bso names are resolved onchain, so the desktop node needs at least one eth rpc
-const createBsoNameResolvers = (providers = DEFAULT_ETH_RPC_URLS) => providers.map((provider) => new BsoResolver({ key: `eth-${getProviderLabel(provider)}`, provider }));
+const createBsoNameResolvers = (providers = DEFAULT_ETH_RPC_URLS) => providers.map((provider) => new BsoResolver({ key: `bso-${getProviderLabel(provider)}`, provider }));
 
 export const createDefaultPkcOptions = ({ dataPath }) => ({
   dataPath,
