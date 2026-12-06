@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useAccount, setAccount } from '@bitsocial/bitsocial-react-hooks';
 import type { Account, Wallet } from '@bitsocial/bitsocial-react-hooks';
-import { getAccountKeyAddress } from '../../../hooks/use-in-app-wallet';
+import { getAccountKeyAddress, getCurrentAccount } from '../../../hooks/use-in-app-wallet';
 import { getWalletMessageToSign, getWalletProofError, normalizeWalletSignature, verifyWalletProof, walletSignatureType } from '../../../lib/tipping';
 
 // the form edits a flat row per chain, while the account stores the signature nested inside a Wallet
@@ -113,8 +113,10 @@ const CryptoWalletsForm = ({ account }: CryptoWalletsFormProps) => {
   });
 
   const save = () => {
-    // start from the entries the account stores now, and change only what the rows say
-    const savedWallets = account.author?.wallets || {};
+    // Start from the entries the account stores now, and change only what the rows say. Now is the store,
+    // not this render's copy: an account switch or an edit elsewhere may not have rendered here yet.
+    const currentAccount = getCurrentAccount(account.id) ?? account;
+    const savedWallets: Record<string, Wallet> = currentAccount.author?.wallets || {};
     const wallets: Record<string, Wallet> = { ...savedWallets };
     const rowChainTickers = new Set(walletsArray.map((wallet) => wallet.chainTicker).filter(Boolean));
     for (const chainTicker of initialChainTickers) {
@@ -161,7 +163,7 @@ const CryptoWalletsForm = ({ account }: CryptoWalletsFormProps) => {
       }
       wallets[wallet.chainTicker] = proof;
     }
-    setAccount({ ...account, author: { ...account?.author, wallets } });
+    setAccount({ ...currentAccount, author: { ...currentAccount.author, wallets } });
     // what was just saved is the baseline for the next save: a row changed back is a change again
     setInitialRows(walletsArray);
     alert(`saved`);

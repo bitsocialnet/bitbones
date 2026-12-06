@@ -64,6 +64,7 @@ import {
   isTransferDead,
   signTransfer,
   simulateTransfer,
+  waitForTransaction,
 } from '../../src/lib/tipping-chain.ts';
 import {
   finalityConfirmations,
@@ -1353,6 +1354,92 @@ test('an ERC-20 fee to the zero address is paid with burn(uint256), and a tip ne
   } finally {
     await chain.close();
   }
+});
+
+test('a transfer is signed with the gas fees its cost was checked at, when they are handed over', async () => {
+  const chain = await startChain();
+  try {
+    const options = {
+      rpcUrl: chain.url,
+      privateKey: `0x${'02'.repeat(32)}`,
+      token: { chainId: 11155111, type: 'native' },
+      to: '0x5555555555555555555555555555555555555555',
+      amountOrTokenId: 5n,
+      parentBinding: getParentBindingSuffix('QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG'),
+      nonce: 0,
+    };
+    // the simulation reports the fees it counted with
+    const { gasPrice, fees } = await simulateTransfer(options);
+    assert.equal(fees.maxFeePerGas, gasPrice);
+    // and a transfer signed with fees it is given uses those, whatever the RPC would say now
+    const capped = parseTransaction((await signTransfer({ ...options, fees: { maxFeePerGas: 7n, maxPriorityFeePerGas: 3n } })).raw);
+    assert.equal(capped.maxFeePerGas, 7n);
+    assert.equal(capped.maxPriorityFeePerGas, 3n);
+    const legacy = parseTransaction((await signTransfer({ ...options, fees: { gasPrice: 9n } })).raw);
+    assert.equal(legacy.gasPrice, 9n);
+  } finally {
+    await chain.close();
+  }
+});
+
+test('a mined transfer that delivered less than was sent, or nothing, is a failed one', async () => {
+  const token = '0x3333333333333333333333333333333333333333';
+  const sender = '0x1111111111111111111111111111111111111111';
+  const to = '0x2222222222222222222222222222222222222222';
+  const hash = `0x${'cd'.repeat(32)}`;
+  const pad = (address) => `0x${'0'.repeat(24)}${address.slice(2)}`;
+  const topic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const receiptWith = (logs, status = '0x1') => ({
+    blockHash: `0x${'11'.repeat(32)}`,
+    blockNumber: '0x10',
+    transactionHash: hash,
+    transactionIndex: '0x0',
+    status,
+    from: sender,
+    to: token,
+    cumulativeGasUsed: '0x1',
+    gasUsed: '0x1',
+    effectiveGasPrice: '0x1',
+    logsBloom: `0x${'00'.repeat(256)}`,
+    type: '0x2',
+    contractAddress: null,
+    logs: logs.map(([topics, data]) => ({
+      address: token,
+      topics,
+      data,
+      blockHash: `0x${'11'.repeat(32)}`,
+      blockNumber: '0x10',
+      transactionHash: hash,
+      transactionIndex: '0x0',
+      logIndex: '0x0',
+      removed: false,
+    })),
+  });
+  const transfer = (amount, receiver = to) => [[topic, pad(sender), pad(receiver)], `0x${amount.toString(16).padStart(64, '0')}`];
+  const wait = async (receipt, expected = { token, to, amount: 100n }) => {
+    const chain = await startChain({ receipt, head: 16 });
+    try {
+      return await waitForTransaction(chain.url, hash, expected);
+    } finally {
+      await chain.close();
+    }
+  };
+  await wait(receiptWith([transfer(100)]));
+  // paying more than was owed is allowed
+  await wait(receiptWith([transfer(101)]));
+  // a burned fee is the token's Transfer to the zero address
+  await wait(receiptWith([transfer(100, zeroAddress)]), { token, to: zeroAddress, amount: 100n });
+  // a token that takes a cut on transfers delivers less, and sending again would do the same
+  await assert.rejects(wait(receiptWith([transfer(90)])), /moved 90 base units .* short of the 100 sent/);
+  // a token that returns false instead of reverting, a transfer to someone else, and an NFT-shaped event
+  await assert.rejects(wait(receiptWith([])), /moved nothing/);
+  await assert.rejects(wait(receiptWith([transfer(100, sender)])), /moved nothing/);
+  await assert.rejects(wait(receiptWith([[[topic, pad(sender), pad(to), `0x${'01'.padStart(64, '0')}`], '0x']])), /moved nothing/);
+  await assert.rejects(wait(receiptWith([transfer(100)], '0x0')), /reverted/);
+  // without an expected transfer, as for the chain's coin, a successful receipt is enough
+  const chain = await startChain({ receipt: receiptWith([]), head: 16 });
+  await waitForTransaction(chain.url, hash);
+  await chain.close();
 });
 
 test('no tip is offered where the community would reject its reply or never show it', () => {

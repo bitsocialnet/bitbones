@@ -41,6 +41,7 @@ import {
   TransferFailedError,
   waitForTransaction,
 } from '../lib/tipping-chain';
+import type { GasFees } from '../lib/tipping-chain';
 import { alertChallengeVerificationFailed } from '../lib/utils';
 import { ensureInAppWallet, getInAppWallet } from './use-in-app-wallet';
 import usePublishCommentWithAbandon from './use-publish-comment-with-abandon';
@@ -298,9 +299,12 @@ const toTransferWait = (wait: Promise<void>): Promise<TransferWait> =>
 
 // One send at a time: two tips on different comments would read the same pending nonce and replace
 // each other. Held only while transactions are broadcast, never while waiting for them to be mined.
+// The lock is the browser's, so it holds across tabs too, which share the wallet and its nonces. A
+// browser without the Web Locks API falls back to a queue of this tab's own sends.
 let sendQueue: Promise<unknown> = Promise.resolve();
 const withSendLock = <T>(task: () => Promise<T>): Promise<T> => {
-  const result = sendQueue.then(task, task);
+  const locked = (): Promise<T> => (typeof navigator !== 'undefined' && navigator.locks ? navigator.locks.request('bitbones-tip-send', task) : task());
+  const result = sendQueue.then(locked, locked);
   sendQueue = result.catch(() => undefined);
   return result;
 };
@@ -357,8 +361,10 @@ const broadcast = async (rpcUrl: string, address: string, parentCid: string, pen
 // The tip is not held back until the fees are mined: they have the lower nonces, so they are mined first
 // or in the same block, and a fee that fails anyway can be sent again (resendFee) before the reply.
 // Safe to run again after a reload: each transfer is sent only when none was recorded for it.
-// `minConfirmations` is what the community asks for now, where its options are loaded.
-const settle = async (account: Account | undefined, parentCid: string, minConfirmations?: number): Promise<void> => {
+// `minConfirmations` is what the community asks for now, where its options are loaded. `gasFees` are the
+// fees the transfers were just simulated with, each fee's and then the tip's: a tip signed right after
+// its simulation is signed with the cap its cost was checked at.
+const settle = async (account: Account | undefined, parentCid: string, minConfirmations?: number, gasFees?: { fees: GasFees[]; tip: GasFees }): Promise<void> => {
   const { setPendingTip } = useTipStore.getState();
   const storedPendingTip = useTipStore.getState().pendingTips[parentCid];
   if (!storedPendingTip) {
@@ -390,11 +396,15 @@ const settle = async (account: Account | undefined, parentCid: string, minConfir
       let nonce = await getNextNonce(rpcUrl, address, pendingTip);
       const fees: PendingFee[] = [];
       for (const [index, fee] of (pendingTip.fees ?? []).entries()) {
-        const signed = sendFees[index] ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding, nonce: nonce++ }) : undefined;
+        const signed = sendFees[index]
+          ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding, nonce: nonce++, fees: gasFees?.fees[index] })
+          : undefined;
         fees.push(signed ? { ...fee, txHash: signed.hash, raw: signed.raw } : fee);
       }
       const { token, to, amountOrTokenId } = pendingTip.transfer;
-      const tipSigned = sendTip ? await signTransfer({ rpcUrl, privateKey, token, to, amountOrTokenId: BigInt(amountOrTokenId), parentBinding, nonce }) : undefined;
+      const tipSigned = sendTip
+        ? await signTransfer({ rpcUrl, privateKey, token, to, amountOrTokenId: BigInt(amountOrTokenId), parentBinding, nonce, fees: gasFees?.tip })
+        : undefined;
       // `mined` belongs to the tip being sent. Left true from an earlier tip on this comment, it would
       // publish this tip's reply at once, before its transaction is mined, and the community would
       // answer "not mined yet".
@@ -662,7 +672,8 @@ const start = async (
     throw Error("the tip could not be saved in this browser's storage, so nothing was sent");
   }
   useTipStore.setState((state) => ({ mined: resetFlags(state.mined), feeFailed: resetFlags(state.feeFailed), accepted: resetFlags(state.accepted) }));
-  await settle(account, parentCid, confirmations);
+  const [tipSimulation, ...feeSimulations] = simulations;
+  await settle(account, parentCid, confirmations, { tip: tipSimulation.fees, fees: feeSimulations.map((simulation) => simulation.fees) });
 };
 
 // a tip's reply is published once on its own; after a failed publish it is the user's call
