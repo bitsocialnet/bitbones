@@ -1,13 +1,16 @@
 import { useAccount } from '@bitsocial/bitsocial-react-hooks';
 import type { Account, ChallengeVerification, Comment, PublishCommentOptions } from '@bitsocial/bitsocial-react-hooks';
-import { useEffect, useMemo } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import type { Hash, Hex } from 'viem';
 import { create } from 'zustand';
 import {
   buildTipClaim,
   formatTokenAmount,
   getParentBindingSuffix,
-  getRequiredFee,
+  getOwedFees,
+  getInvalidWalletKey,
+  getTokenKey,
+  isBurnAddress,
   getTipAmountError,
   getTipClaimPublishOptions,
   getFlowAfterSettle,
@@ -16,7 +19,7 @@ import {
   getKeyAddressFromPublicKey,
   getPartyKeyAddress,
   getProvenWalletAddresses,
-  getTipRecipientAddress,
+  getTipRecipient,
   getTipSendPlan,
   getTipSettleOutcome,
   shouldPublishClaim,
@@ -58,7 +61,7 @@ const readPublishedClaims = (): string[] => {
   }
 };
 
-// The tip transfer itself, kept so a tip can still be sent after a reload once its fee is paid.
+// The tip transfer itself, kept so a tip can still be sent after a reload once its fees are paid.
 interface PendingTransfer {
   token: { chainId: number; type: TipTokenType; address?: string };
   to: string;
@@ -66,7 +69,20 @@ interface PendingTransfer {
   amountOrTokenId: string;
 }
 
-// A tip in progress, from its fee being sent to its reply being accepted. It is saved the moment
+// One fee the tip owes, kept so it can still be paid after a reload
+interface PendingFee {
+  // the address it is paid to, in lowercase: the key it has in the claim
+  recipient: string;
+  // the ERC-20 it is paid in; undefined for the chain's coin
+  token?: string;
+  // base units
+  amount: string;
+  // undefined until it is signed
+  txHash?: string;
+  raw?: string;
+}
+
+// A tip in progress, from its fees being sent to its reply being accepted. It is saved the moment
 // a transfer has a hash, because from then on the money is gone and only the claim can be lost.
 interface PendingTip {
   // the account that started the tip: its in-app wallet sent the transfers and its author publishes the claim
@@ -77,24 +93,39 @@ interface PendingTip {
   content: string;
   chainId: number;
   transfer: PendingTransfer;
-  // undefined until the tip is sent, right after the fee
+  // undefined until the tip is sent, right after the fees
   txHash?: string;
-  // the fee owed, kept so it can still be paid after a reload; amount in base units
+  // every fee the tip owes, each with the transaction that carries it once it is signed
+  fees?: PendingFee[];
+  // the confirmations the community asked for on this chain when the tip was started
+  confirmations?: number;
+  // The signed transaction behind the hash, saved before it is broadcast so that a broadcast whose
+  // response was lost is sent again instead of signed anew. Records from before have none.
+  txRaw?: string;
+}
+
+// a record saved before BSIP-24, when a tip owed at most one fee, to one recipient named apart
+interface LegacyPendingTip extends PendingTip {
   fee?: { token?: string; amount: string; to: string };
   feeTxHash?: string;
-  // The signed transactions behind the hashes, saved before they are broadcast so that a broadcast
-  // whose response was lost is sent again instead of signed anew. Records from before have none.
-  txRaw?: string;
   feeRaw?: string;
 }
 
+const migratePendingTip = ({ fee, feeTxHash, feeRaw, ...pendingTip }: LegacyPendingTip): PendingTip =>
+  fee && !pendingTip.fees
+    ? { ...pendingTip, fees: [{ recipient: fee.to.toLowerCase(), token: fee.token, amount: fee.amount, txHash: feeTxHash, raw: feeRaw }] }
+    : pendingTip;
+
 const readStoredPendingTips = (): Record<string, PendingTip> => {
   try {
-    const stored: Record<string, PendingTip> = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
+    const stored: Record<string, LegacyPendingTip> = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
     // a record saved without a chain id names no chain, and one without its transfer is from before
     // transactions carried the parent binding: its claim can't be built or its tip sent
     return Object.fromEntries(
-      Object.entries(stored && typeof stored === 'object' ? stored : {}).filter(([, pendingTip]) => typeof pendingTip?.chainId === 'number' && pendingTip.transfer),
+      Object.entries(stored && typeof stored === 'object' ? stored : {})
+        // the fees are read as a list wherever a tip is shown, and there is no error boundary
+        .filter(([, pendingTip]) => typeof pendingTip?.chainId === 'number' && pendingTip.transfer && (pendingTip.fees === undefined || Array.isArray(pendingTip.fees)))
+        .map(([parentCid, pendingTip]) => [parentCid, migratePendingTip(pendingTip)]),
     );
   } catch {
     return {};
@@ -108,7 +139,7 @@ interface TipState {
   error: Record<string, string | undefined>;
   // its transfers are mined, so its reply can be published
   mined: Record<string, boolean | undefined>;
-  // its tip is mined but its fee reverted, so the fee can be sent again
+  // its tip is mined but one of its fees reverted, so that fee can be sent again
   feeFailed: Record<string, boolean | undefined>;
   // its reply was accepted but its record could not be deleted: publishing it again would send a second reply
   accepted: Record<string, boolean | undefined>;
@@ -189,7 +220,7 @@ const run = async (parentCid: string, step: () => Promise<void>): Promise<void> 
 
 // where a pending tip is sent from: the RPC it names, on the chain it names, and the in-app wallet
 const getSender = async (account: Account | undefined, pendingTip: PendingTip) => {
-  // another account would send the rest from its own wallet, and its fee and tip would not match
+  // another account would send the rest from its own wallet, and its fees and tip would not match
   if (pendingTip.accountId && pendingTip.accountId !== account?.id) {
     throw Error('this tip was started by another account, switch back to it to continue');
   }
@@ -206,15 +237,30 @@ const getSender = async (account: Account | undefined, pendingTip: PendingTip) =
   return { rpcUrl, privateKey: inAppWallet.privateKey, address: inAppWallet.address };
 };
 
-const getFeeTransfer = (pendingTip: PendingTip, fee: NonNullable<PendingTip['fee']>) => ({
+const getFeeTransfer = (pendingTip: PendingTip, fee: PendingFee) => ({
   token: { chainId: pendingTip.chainId, type: fee.token ? ('erc20' as const) : ('native' as const), address: fee.token },
-  to: fee.to,
+  to: fee.recipient,
   amountOrTokenId: BigInt(fee.amount),
 });
 
 // an ERC-20 that returns false instead of reverting would leave a successful receipt and no tokens moved
 const getExpectedTipTransfer = ({ transfer }: PendingTip) =>
   transfer.token.type === 'erc20' && transfer.token.address ? { token: transfer.token.address, to: transfer.to, amount: BigInt(transfer.amountOrTokenId) } : undefined;
+
+const getExpectedFeeTransfer = (fee: PendingFee) => (fee.token ? { token: fee.token, to: fee.recipient, amount: BigInt(fee.amount) } : undefined);
+
+// the transactions of a tip in the order they are sent: each fee, then the tip
+const getTransactions = (pendingTip: PendingTip): { what: 'fee' | 'tip'; hash?: string; raw?: string }[] => [
+  ...(pendingTip.fees ?? []).map((fee) => ({ what: 'fee' as const, hash: fee.txHash, raw: fee.raw })),
+  { what: 'tip' as const, hash: pendingTip.txHash, raw: pendingTip.txRaw },
+];
+
+// the tip without the transactions at these positions of getTransactions, which are signed again on the next try
+const withoutTransactions = (pendingTip: PendingTip, positions: Set<number>): PendingTip => {
+  const fees = (pendingTip.fees ?? []).map(({ txHash, raw, ...fee }, index) => (positions.has(index) ? fee : { ...fee, txHash, raw }));
+  const { txHash, txRaw, ...rest } = pendingTip;
+  return { ...rest, ...(pendingTip.fees && { fees }), ...(!positions.has(fees.length) && { txHash, txRaw }) };
+};
 
 // Where the next transaction of a sender goes: after every transaction the RPC counts as pending, and
 // after those saved here that the RPC has seen, which may be from another tab. The RPC's pending count can
@@ -225,12 +271,7 @@ const getExpectedTipTransfer = ({ transfer }: PendingTip) =>
 // counts it, which at worst leaves a gap that continuing the earlier tip fills.
 const getNextNonce = async (rpcUrl: string, address: string, pendingTip: PendingTip): Promise<number> => {
   const saved = Object.values(readStoredPendingTips()).flatMap((other) =>
-    pendingTip.accountId && other.accountId === pendingTip.accountId && other.chainId === pendingTip.chainId
-      ? [
-          { hash: other.feeTxHash, raw: other.feeRaw },
-          { hash: other.txHash, raw: other.txRaw },
-        ]
-      : [],
+    pendingTip.accountId && other.accountId === pendingTip.accountId && other.chainId === pendingTip.chainId ? getTransactions(other) : [],
   );
   const seen = await Promise.all(
     saved.map(async ({ hash, raw }) => (hash && raw && (await isTransactionKnown(rpcUrl, hash).catch(() => true)) ? getSignedNonce(raw) + 1 : 0)),
@@ -241,7 +282,7 @@ const getNextNonce = async (rpcUrl: string, address: string, pendingTip: Pending
 const setMined = (parentCid: string, mined: boolean) => useTipStore.setState((state) => ({ mined: { ...state.mined, [parentCid]: mined } }));
 const setFeeFailed = (parentCid: string, feeFailed: boolean) => useTipStore.setState((state) => ({ feeFailed: { ...state.feeFailed, [parentCid]: feeFailed } }));
 
-// The end of a wait as a value, so the fee's and the tip's can be told apart when both are waited for.
+// The end of a wait as a value, so a fee's and the tip's can be told apart when all are waited for.
 // Only a transaction that was mined and failed is a failure: a timeout or an RPC error rejects, so the
 // tip stays resumable and no second fee is offered while the first may still be mined.
 const toTransferWait = (wait: Promise<void>): Promise<TransferWait> =>
@@ -264,11 +305,60 @@ const withSendLock = <T>(task: () => Promise<T>): Promise<T> => {
   return result;
 };
 
-// Sends what is not sent yet, the fee first and the tip right behind it, then waits once for both.
-// The tip is not held back until the fee is mined: the fee has the lower nonce, so it is mined first
+// Whether the RPC knows a transaction, asked a few times: an RPC that answers from several nodes can miss
+// one that was broadcast a moment ago, and a transaction dropped on one such answer would be signed and
+// paid a second time.
+const isSeen = async (rpcUrl: string, hash: string): Promise<boolean> => {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (await isTransactionKnown(rpcUrl, hash)) {
+      return true;
+    }
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 3000));
+    }
+  }
+  return false;
+};
+
+// Makes sure the RPC has every signed transaction of a tip, the fees first so they are the ones in front
+// in the queue. This is also what a resume does for a transaction that was saved but is not known to the RPC.
+const broadcast = async (rpcUrl: string, address: string, parentCid: string, pendingTip: PendingTip): Promise<void> => {
+  const transactions = getTransactions(pendingTip);
+  let position = 0;
+  try {
+    for (; position < transactions.length; position++) {
+      const { hash, raw } = transactions[position];
+      if (hash && raw) {
+        await ensureBroadcast(rpcUrl, { hash: hash as Hash, raw: raw as Hex });
+      }
+    }
+  } catch (error) {
+    // The RPC's error, or none, does not say the transaction was not taken: only a nonce another
+    // transaction used does. Otherwise what was signed stays, and the next try sends the same transaction.
+    const failed = transactions[position];
+    if (failed.hash && failed.raw && (await isTransferDead(rpcUrl, { hash: failed.hash as Hash, raw: failed.raw as Hex }, address))) {
+      // It can never be mined: forget it, and those signed behind it unless they went out, and the next
+      // try signs again at a fresh nonce.
+      const dropped = new Set([position]);
+      for (let later = position + 1; later < transactions.length; later++) {
+        const { hash, raw } = transactions[later];
+        if (hash && raw && !(await isSeen(rpcUrl, hash))) {
+          dropped.add(later);
+        }
+      }
+      useTipStore.getState().setPendingTip(parentCid, withoutTransactions(pendingTip, dropped));
+      throw Error(`the ${failed.what} transaction can never be mined, another transaction took its nonce. It was dropped: continue to send it again.`);
+    }
+    throw error;
+  }
+};
+
+// Sends what is not sent yet, the fees first and the tip right behind them, then waits once for all.
+// The tip is not held back until the fees are mined: they have the lower nonces, so they are mined first
 // or in the same block, and a fee that fails anyway can be sent again (resendFee) before the reply.
 // Safe to run again after a reload: each transfer is sent only when none was recorded for it.
-const settle = async (account: Account | undefined, parentCid: string): Promise<void> => {
+// `minConfirmations` is what the community asks for now, where its options are loaded.
+const settle = async (account: Account | undefined, parentCid: string, minConfirmations?: number): Promise<void> => {
   const { setPendingTip } = useTipStore.getState();
   const storedPendingTip = useTipStore.getState().pendingTips[parentCid];
   if (!storedPendingTip) {
@@ -280,24 +370,29 @@ const settle = async (account: Account | undefined, parentCid: string): Promise<
   const parentBinding = getParentBindingSuffix(parentCid);
   setFeeFailed(parentCid, false);
 
-  const { sendFee, sendTip } = getTipSendPlan(pendingTip);
+  const { sendFees, sendTip } = getTipSendPlan(pendingTip);
+  const sendAnyFee = sendFees.some(Boolean);
+  const feesText = sendFees.filter(Boolean).length > 1 ? 'fees' : 'fee';
   setStatus(
     parentCid,
-    sendFee || sendTip
-      ? sendFee && sendTip
-        ? 'sending the fee and the tip...'
-        : sendFee
-          ? 'sending the community fee...'
+    sendAnyFee || sendTip
+      ? sendAnyFee && sendTip
+        ? `sending the ${feesText} and the tip...`
+        : sendAnyFee
+          ? `sending the ${feesText}...`
           : 'sending the tip...'
       : 'checking that the transactions were sent...',
   );
   await withSendLock(async () => {
-    if (sendFee || sendTip) {
-      // Both are signed before either is saved or sent, so a signing failure leaves nothing behind. The
+    if (sendAnyFee || sendTip) {
+      // All are signed before any is saved or sent, so a signing failure leaves nothing behind. The
       // nonce is read once and counted up by hand: the RPC's pending count can lag behind a transaction just sent.
       let nonce = await getNextNonce(rpcUrl, address, pendingTip);
-      const feeSigned =
-        sendFee && pendingTip.fee ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, pendingTip.fee), parentBinding, nonce: nonce++ }) : undefined;
+      const fees: PendingFee[] = [];
+      for (const [index, fee] of (pendingTip.fees ?? []).entries()) {
+        const signed = sendFees[index] ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding, nonce: nonce++ }) : undefined;
+        fees.push(signed ? { ...fee, txHash: signed.hash, raw: signed.raw } : fee);
+      }
       const { token, to, amountOrTokenId } = pendingTip.transfer;
       const tipSigned = sendTip ? await signTransfer({ rpcUrl, privateKey, token, to, amountOrTokenId: BigInt(amountOrTokenId), parentBinding, nonce }) : undefined;
       // `mined` belongs to the tip being sent. Left true from an earlier tip on this comment, it would
@@ -307,57 +402,31 @@ const settle = async (account: Account | undefined, parentCid: string): Promise<
         setMined(parentCid, false);
       }
       // the hashes are saved before the first broadcast: from then on the money may be gone
-      pendingTip = {
-        ...pendingTip,
-        ...(feeSigned && { feeTxHash: feeSigned.hash, feeRaw: feeSigned.raw }),
-        ...(tipSigned && { txHash: tipSigned.hash, txRaw: tipSigned.raw }),
-      };
+      pendingTip = { ...pendingTip, ...(pendingTip.fees && { fees }), ...(tipSigned && { txHash: tipSigned.hash, txRaw: tipSigned.raw }) };
       if (!setPendingTip(parentCid, pendingTip)) {
         throw Error("the tip could not be saved in this browser's storage, so nothing was sent");
       }
     }
-    // The fee first, so it is the one in front in the queue. This is also what a resume does for a
-    // transaction that was saved but is not known to the RPC.
-    let step: 'fee' | 'tip' = 'fee';
-    try {
-      if (pendingTip.feeTxHash && pendingTip.feeRaw) {
-        await ensureBroadcast(rpcUrl, { hash: pendingTip.feeTxHash as Hash, raw: pendingTip.feeRaw as Hex });
-      }
-      step = 'tip';
-      if (pendingTip.txHash && pendingTip.txRaw) {
-        await ensureBroadcast(rpcUrl, { hash: pendingTip.txHash as Hash, raw: pendingTip.txRaw as Hex });
-      }
-    } catch (error) {
-      // The RPC's error, or none, does not say the transaction was not taken: only a nonce another
-      // transaction used does. Otherwise what was signed stays, and the next try sends the same transaction.
-      const failed = step === 'fee' ? { hash: pendingTip.feeTxHash, raw: pendingTip.feeRaw } : { hash: pendingTip.txHash, raw: pendingTip.txRaw };
-      if (failed.hash && failed.raw && (await isTransferDead(rpcUrl, { hash: failed.hash as Hash, raw: failed.raw as Hex }, address))) {
-        // It can never be mined: forget it, and the tip signed behind a fee unless that went out, and the
-        // next try signs again at a fresh nonce.
-        const { feeTxHash, feeRaw, txHash, txRaw, ...rest } = pendingTip;
-        const tipSent = step === 'fee' && txHash && txRaw ? await isTransactionKnown(rpcUrl, txHash) : false;
-        const keepTip = step === 'fee' && tipSent ? { txHash, txRaw } : {};
-        const keepFee = step === 'tip' ? { feeTxHash, feeRaw } : {};
-        setPendingTip(parentCid, { ...rest, ...keepFee, ...keepTip });
-        throw Error(`the ${step} transaction can never be mined, another transaction took its nonce. It was dropped: continue to send it again.`);
-      }
-      throw error;
-    }
+    await broadcast(rpcUrl, address, parentCid, pendingTip);
   });
 
-  const { fee, feeTxHash, txHash } = pendingTip;
-  if (!txHash) {
+  const { txHash } = pendingTip;
+  const fees = pendingTip.fees ?? [];
+  if (!txHash || fees.some((fee) => !fee.txHash)) {
     return;
   }
-  setStatus(parentCid, feeTxHash ? 'waiting for the fee and the tip to be mined...' : 'waiting for the tip to be mined...');
-  const [tipWait, feeWait] = await Promise.all([
-    toTransferWait(waitForTransaction(rpcUrl, txHash, getExpectedTipTransfer(pendingTip))),
-    fee && feeTxHash
-      ? toTransferWait(waitForTransaction(rpcUrl, feeTxHash, fee.token ? { token: fee.token, to: fee.to, amount: BigInt(fee.amount) } : undefined))
-      : undefined,
+  // every transaction a claim names needs the confirmations the community asks for on this chain
+  const confirmations = Math.max(1, minConfirmations ?? pendingTip.confirmations ?? 1);
+  setStatus(
+    parentCid,
+    `waiting for ${fees.length ? `the ${fees.length > 1 ? 'fees' : 'fee'} and the tip` : 'the tip'} to be mined${confirmations > 1 ? ` and to have ${confirmations} confirmations` : ''}...`,
+  );
+  const [tipWait, ...feeWaits] = await Promise.all([
+    toTransferWait(waitForTransaction(rpcUrl, txHash, getExpectedTipTransfer(pendingTip), confirmations)),
+    ...fees.map((fee) => toTransferWait(waitForTransaction(rpcUrl, fee.txHash ?? txHash, getExpectedFeeTransfer(fee), confirmations))),
   ]);
-  const outcome = getTipSettleOutcome(tipWait, feeWait);
-  // another tab may have sent the fee again while this one waited: its tip is not the one that was waited for
+  const outcome = getTipSettleOutcome(tipWait, feeWaits);
+  // another tab may have sent a fee again while this one waited: its tip is not the one that was waited for
   if (!isSameTip(useTipStore.getState().pendingTips[parentCid], pendingTip)) {
     return;
   }
@@ -366,39 +435,68 @@ const settle = async (account: Account | undefined, parentCid: string): Promise<
   }
   if (outcome.type === 'fee-failed') {
     useTipStore.setState((state) => getFlowAfterSettle(state, parentCid, pendingTip, 'fee-failed'));
-    throw Error(`the fee transaction failed (${outcome.error}). The tip was sent, send the fee again to claim it.`);
+    throw Error(`a fee transaction failed (${outcome.error}). The tip was sent, send the fee again to claim it.`);
   }
   useTipStore.setState((state) => getFlowAfterSettle(state, parentCid, pendingTip, 'mined'));
 };
 
-// A tip whose fee failed after the tip was sent: pays the same fee again, to the same recipient and
-// with the same parent binding, records its hash in place of the failed one, and carries on.
-const resendFee = async (account: Account | undefined, parentCid: string): Promise<void> => {
+// A tip one of whose fees failed after the tip was sent: pays each failed fee again, to the same
+// recipient and with the same parent binding, records its hash in place of the failed one, and carries on.
+const resendFee = async (account: Account | undefined, parentCid: string, minConfirmations?: number): Promise<void> => {
   const pendingTip = useTipStore.getState().pendingTips[parentCid];
-  if (!pendingTip?.fee || !pendingTip.txHash) {
+  if (!pendingTip?.fees?.length || !pendingTip.txHash) {
     return;
   }
   const { rpcUrl, privateKey, address } = await getSender(account, pendingTip);
-  const { fee } = pendingTip;
-  setStatus(parentCid, 'sending the fee again...');
-  await withSendLock(async () => {
-    const signed = await signTransfer({
-      rpcUrl,
-      privateKey,
-      ...getFeeTransfer(pendingTip, fee),
-      parentBinding: getParentBindingSuffix(parentCid),
-      nonce: await getNextNonce(rpcUrl, address, pendingTip),
-    });
-    setMined(parentCid, false);
-    if (!useTipStore.getState().setPendingTip(parentCid, { ...pendingTip, feeTxHash: signed.hash, feeRaw: signed.raw })) {
-      throw Error("the fee could not be saved in this browser's storage, so nothing was sent");
+  // Which fees failed is asked of the chain, not remembered: a fee that was mined and stands is not paid twice.
+  setStatus(parentCid, 'checking which fee failed...');
+  const failed = new Set<number>();
+  for (const [index, fee] of pendingTip.fees.entries()) {
+    if (!fee.txHash) {
+      continue;
     }
-    // the failed fee is replaced: if the replacement's broadcast fails or its answer is lost, what is
-    // offered is to continue with it, not to pay a third fee
-    setFeeFailed(parentCid, false);
-    await ensureBroadcast(rpcUrl, signed);
-  });
-  await settle(account, parentCid);
+    // A fee that was replaced or left the chain is not found any more, and waiting for it would only time
+    // out. It is sent again once its nonce is known to be taken; until then "continue" waits for it.
+    if (!(await isSeen(rpcUrl, fee.txHash))) {
+      if (fee.raw && (await isTransferDead(rpcUrl, { hash: fee.txHash as Hash, raw: fee.raw as Hex }, address))) {
+        failed.add(index);
+        continue;
+      }
+      setFeeFailed(parentCid, false);
+      throw Error('a fee transaction is not on the chain and may still be mined. Continue to wait for it or send it again.');
+    }
+    const wait = await toTransferWait(waitForTransaction(rpcUrl, fee.txHash, getExpectedFeeTransfer(fee)));
+    if (!wait.ok) {
+      failed.add(index);
+    }
+  }
+  if (failed.size) {
+    setStatus(parentCid, 'sending the fee again...');
+    await withSendLock(async () => {
+      // another tab may have sent the fee again while the chain was asked
+      if (!isSameTip(useTipStore.getState().pendingTips[parentCid], pendingTip)) {
+        throw Error('this tip was changed in another tab. Continue from there.');
+      }
+      let nonce = await getNextNonce(rpcUrl, address, pendingTip);
+      const fees: PendingFee[] = [];
+      for (const [index, fee] of (pendingTip.fees ?? []).entries()) {
+        const signed = failed.has(index)
+          ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding: getParentBindingSuffix(parentCid), nonce: nonce++ })
+          : undefined;
+        fees.push(signed ? { ...fee, txHash: signed.hash, raw: signed.raw } : fee);
+      }
+      setMined(parentCid, false);
+      const resent = { ...pendingTip, fees };
+      if (!useTipStore.getState().setPendingTip(parentCid, resent)) {
+        throw Error("the fee could not be saved in this browser's storage, so nothing was sent");
+      }
+      // the failed fee is replaced: if the replacement's broadcast fails or its answer is lost, what is
+      // offered is to continue with it, not to pay it a third time
+      setFeeFailed(parentCid, false);
+      await broadcast(rpcUrl, address, parentCid, resent);
+    });
+  }
+  await settle(account, parentCid, minConfirmations);
 };
 
 interface SendTipOptions {
@@ -411,9 +509,20 @@ interface SendTipOptions {
 const formatAmount = (amount: bigint, decimals: number | undefined, symbol: string): string =>
   decimals === undefined ? `${amount} base units of ${symbol}` : `${formatTokenAmount(amount, decimals)} ${symbol}`;
 
-const start = async (account: Account | undefined, comment: Comment, config: TippingConfig, { token, amountOrTokenId, content }: SendTipOptions): Promise<void> => {
+const start = async (
+  account: Account | undefined,
+  comment: Comment,
+  config: TippingConfig,
+  { token, amountOrTokenId, content }: SendTipOptions,
+  // why no tip is offered on the comment right now, read again just before anything is sent
+  getOfferBlock: () => string | undefined,
+): Promise<void> => {
   const parentCid: string = comment.cid;
   const { chainId } = token;
+  const offerBlock = getOfferBlock();
+  if (offerBlock) {
+    throw Error(offerBlock);
+  }
   if (token.type !== 'erc721') {
     const amountError = getTipAmountError(token, amountOrTokenId);
     if (amountError) {
@@ -424,87 +533,110 @@ const start = async (account: Account | undefined, comment: Comment, config: Tip
   if (!rpcUrl) {
     throw Error(`no RPC url for chain id ${chainId}, set one in settings`);
   }
+  const tipperKeyAddress = typeof account?.signer?.publicKey === 'string' ? getKeyAddressFromPublicKey(account.signer.publicKey) : undefined;
+  // a community rejects a publication that carries a wallet entry with an invalid proof, and the reply could not carry the claim
+  const invalidWalletKey = getInvalidWalletKey(account?.author?.wallets, tipperKeyAddress);
+  if (invalidWalletKey !== undefined) {
+    throw Error(`your wallet "${invalidWalletKey}" has an invalid proof, and a community rejects a reply that carries it. Sign it again or remove it in settings.`);
+  }
   // before anything is read or sent: the RPC must be on the chain the token names
   setStatus(parentCid, 'checking the RPC...');
   await ensureRpcChainId(rpcUrl, chainId);
-
-  // before paying an address, the proof that the author controls it is verified here. The author's
-  // `eth` entry is paid if it verifies, otherwise their first proven entry by key.
-  setStatus(parentCid, 'verifying the recipient wallet...');
-  // not a wallet the tipper has proven as well: tipping/v1 rejects a tip a tipper sends to themselves
-  const tipperAddresses = await getProvenWalletAddresses({ author: account?.author, signature: { publicKey: account?.signer?.publicKey } });
-  const to = await getTipRecipientAddress(comment, undefined, tipperAddresses, config.community);
-  if (!to) {
-    throw Error("can't tip this author: they have not published a wallet with a valid proof that is not also yours");
-  }
 
   const inAppWallet = getInAppWallet(account);
   if (!inAppWallet) {
     throw Error('this account has no in-app wallet');
   }
-  if (to.toLowerCase() === inAppWallet.address.toLowerCase()) {
-    throw Error("can't tip yourself");
-  }
   // the same signing key is the same author, whatever wallets either of its comments proved
-  const tipperKeyAddress = typeof account?.signer?.publicKey === 'string' ? getKeyAddressFromPublicKey(account.signer.publicKey) : undefined;
   if (tipperKeyAddress && tipperKeyAddress === getPartyKeyAddress(comment)) {
     throw Error("can't tip yourself");
   }
 
-  setStatus(parentCid, 'reading the chain...');
-  const fee = token.type === 'erc721' ? getRequiredFee(config, token, 0n) : getRequiredFee(config, token, amountOrTokenId);
-  const feeToken = fee ? { chainId, type: fee.token ? ('erc20' as const) : ('native' as const), address: fee.token } : undefined;
-  const [tokenInfo, feeTokenInfo, balance, feeBalance] = await Promise.all([
-    getTokenInfo(rpcUrl, token),
-    feeToken ? getTokenInfo(rpcUrl, feeToken) : undefined,
-    getBalance(rpcUrl, token, inAppWallet.address),
-    feeToken ? getBalance(rpcUrl, feeToken, inAppWallet.address) : undefined,
-  ]);
-  if (token.type !== 'erc721') {
-    // a percentage or flat fee on a fungible token is paid in that same token, on top of the tip
-    const needed = amountOrTokenId + (fee?.amount ?? 0n);
-    if (balance < needed) {
-      throw Error(
-        `the in-app wallet holds ${formatAmount(balance, tokenInfo.decimals, tokenInfo.symbol)}, this tip needs ${formatAmount(needed, tokenInfo.decimals, tokenInfo.symbol)}`,
-      );
-    }
-  } else if (fee && feeTokenInfo && feeBalance !== undefined && feeBalance < fee.amount) {
+  // before paying an address, the proof that the author controls it is verified here. The author's
+  // `eth` entry is paid if it verifies, otherwise their first proven entry by key.
+  setStatus(parentCid, 'verifying the recipient wallet...');
+  // Not a wallet the tipper has proven as well, the in-app wallet included, which is proven before the
+  // reply is published, and not one that receives a fee of this token: tipping/v1 rejects a tip to either.
+  const tipperAddresses = await getProvenWalletAddresses({ author: account?.author, signature: { publicKey: account?.signer?.publicKey } });
+  const { address: to, feeRecipientLeftOut } = await getTipRecipient(
+    comment,
+    { tipperAddresses: [...tipperAddresses, inAppWallet.address], feeRecipients: token.fees.map((fee) => fee.recipient) },
+    undefined,
+    config.community,
+  );
+  const leftOutText = "a wallet this author proved receives a fee of this token, and a tip can't be paid to a fee's recipient";
+  if (!to) {
     throw Error(
-      `the in-app wallet holds ${formatAmount(feeBalance, feeTokenInfo.decimals, feeTokenInfo.symbol)}, the fee is ${formatAmount(fee.amount, feeTokenInfo.decimals, feeTokenInfo.symbol)}`,
+      feeRecipientLeftOut
+        ? `can't tip this author in this token: ${leftOutText}`
+        : "can't tip this author: they have not published a wallet with a valid proof that is not also yours",
     );
   }
 
+  setStatus(parentCid, 'reading the chain...');
+  const nativeToken = { chainId, type: 'native' as const };
+  const fees = getOwedFees(token, token.type === 'erc721' ? 0n : amountOrTokenId).map((fee) => ({
+    ...fee,
+    asset: fee.token ? { chainId, type: 'erc20' as const, address: fee.token } : nativeToken,
+  }));
+  // what the wallet has to hold of each coin or token: the tip, every fee on top of it, and later the gas
+  const spends = new Map<string, { asset: { chainId: number; type: TipTokenType; address?: string }; amount: bigint }>();
+  const spend = (asset: { chainId: number; type: TipTokenType; address?: string }, amount: bigint) =>
+    spends.set(getTokenKey(asset), { asset, amount: (spends.get(getTokenKey(asset))?.amount ?? 0n) + amount });
+  if (token.type !== 'erc721') {
+    spend(token, amountOrTokenId);
+  }
+  for (const fee of fees) {
+    spend(fee.asset, fee.amount);
+  }
+  const checkBalances = async (needs: string) => {
+    for (const { asset, amount } of spends.values()) {
+      const [balance, info] = await Promise.all([getBalance(rpcUrl, asset, inAppWallet.address), getTokenInfo(rpcUrl, asset)]);
+      if (balance < amount) {
+        throw Error(`the in-app wallet holds ${formatAmount(balance, info.decimals, info.symbol)}, ${needs} ${formatAmount(amount, info.decimals, info.symbol)}`);
+      }
+    }
+  };
+  await checkBalances('this tip and its fees need');
+
+  const tokenInfo = await getTokenInfo(rpcUrl, token);
   const tipText = token.type === 'erc721' ? `${tokenInfo.symbol} #${amountOrTokenId}` : formatAmount(amountOrTokenId, tokenInfo.decimals, tokenInfo.symbol);
-  const feeText =
-    fee && feeTokenInfo ? `\nplus a community fee of ${formatAmount(fee.amount, feeTokenInfo.decimals, feeTokenInfo.symbol)} to ${config.feeRecipient}` : '';
-  // Both transactions are simulated before either is sent, with the parent binding in place: a
-  // receiver with code, or a token contract that rejects trailing calldata, makes one revert, and
-  // this shows it before any money moves. Each simulation runs against the balance as it is now, so
-  // the native coin needed for both, with their gas, is checked together below.
+  // every fee is shown with the address it goes to, and called burned only when that is a burn address
+  const feeTexts = await Promise.all(
+    fees.map(async (fee) => {
+      const info = await getTokenInfo(rpcUrl, fee.asset);
+      return `\nplus a fee of ${formatAmount(fee.amount, info.decimals, info.symbol)} to ${fee.recipient}${isBurnAddress(fee.recipient) ? ', which burns it' : ''}`;
+    }),
+  );
+  // Every transaction is simulated before any is sent, with the parent binding in place: a receiver
+  // with code, or a token contract that rejects trailing calldata, makes one revert, and this shows it
+  // before any money moves. Each simulation runs against the balance as it is now, so the native coin
+  // needed for all of them, with their gas, is checked together below.
   setStatus(parentCid, 'simulating the transactions...');
   const parentBinding = getParentBindingSuffix(parentCid);
-  const tipTransfer = { rpcUrl, privateKey: inAppWallet.privateKey, token, to, amountOrTokenId, parentBinding };
-  const feeTransfer =
-    fee && feeToken && config.feeRecipient
-      ? { rpcUrl, privateKey: inAppWallet.privateKey, token: feeToken, to: config.feeRecipient, amountOrTokenId: fee.amount, parentBinding }
-      : undefined;
-  const [tipSimulation, feeSimulation] = await Promise.all([simulateTransfer(tipTransfer), feeTransfer ? simulateTransfer(feeTransfer) : undefined]);
-  const nativeToken = { chainId, type: 'native' as const };
-  const nativeBalance = token.type === 'native' ? balance : await getBalance(rpcUrl, nativeToken, inAppWallet.address);
-  const gasCost = tipSimulation.gas * tipSimulation.gasPrice + (feeSimulation ? feeSimulation.gas * feeSimulation.gasPrice : 0n);
-  const nativeNeeded = gasCost + (token.type === 'native' ? amountOrTokenId : 0n) + (fee && !fee.token ? fee.amount : 0n);
-  if (nativeBalance < nativeNeeded) {
-    const nativeInfo = await getTokenInfo(rpcUrl, nativeToken);
-    throw Error(
-      `the in-app wallet holds ${formatAmount(nativeBalance, nativeInfo.decimals, nativeInfo.symbol)}, the transfers and the gas of both need about ${formatAmount(nativeNeeded, nativeInfo.decimals, nativeInfo.symbol)}`,
-    );
-  }
+  const simulations = await Promise.all([
+    simulateTransfer({ rpcUrl, privateKey: inAppWallet.privateKey, token, to, amountOrTokenId, parentBinding }),
+    ...fees.map((fee) =>
+      simulateTransfer({ rpcUrl, privateKey: inAppWallet.privateKey, token: fee.asset, to: fee.recipient, amountOrTokenId: fee.amount, parentBinding }),
+    ),
+  ]);
+  spend(
+    nativeToken,
+    simulations.reduce((gasCost, simulation) => gasCost + simulation.gas * simulation.gasPrice, 0n),
+  );
+  await checkBalances('the transfers and their gas need about');
 
   const confirmed = window.confirm(
-    `send ${tipText} to ${to}${feeText}\n\non chain id ${chainId} (${rpcUrl})\nfrom the in-app wallet ${inAppWallet.address}\n\nthis moves real funds and can't be undone.`,
+    `send ${tipText} to ${to}${feeTexts.join('')}${feeRecipientLeftOut ? `\n\nnote: ${leftOutText}, so another wallet of theirs is paid` : ''}\n\non chain id ${chainId} (${rpcUrl})\nfrom the in-app wallet ${inAppWallet.address}\n\nthis moves real funds and can't be undone.`,
   );
   if (!confirmed) {
     return;
+  }
+  // The tip is paid before the reply is published, and the thread may have changed while the chain was
+  // read and the user decided: a reply the community would now reject could not carry the claim.
+  const lateOfferBlock = getOfferBlock();
+  if (lateOfferBlock) {
+    throw Error(`${lateOfferBlock}. Nothing was sent.`);
   }
 
   // the tip's sender must be a wallet this account has proven
@@ -514,6 +646,7 @@ const start = async (account: Account | undefined, comment: Comment, config: Tip
   // `mined`, `feeFailed` and `accepted` describe the previous record on this comment, not the one about to
   // be saved. Left over, they show recovery text for a tip nothing was signed for, or hide its resend controls.
   const resetFlags = <T extends Record<string, boolean | undefined>>(flags: T): T => ({ ...flags, [parentCid]: false });
+  const confirmations = config.minConfirmations[chainId] ?? 1;
   const saved = useTipStore.getState().setPendingTip(parentCid, {
     accountId: account?.id,
     communityAddress: comment.communityAddress,
@@ -522,13 +655,14 @@ const start = async (account: Account | undefined, comment: Comment, config: Tip
     content: content.trim() || 'tip',
     chainId,
     transfer: { token: { chainId, type: token.type, address: token.address }, to, amountOrTokenId: String(amountOrTokenId) },
-    fee: fee && config.feeRecipient ? { token: fee.token, amount: String(fee.amount), to: config.feeRecipient } : undefined,
+    fees: fees.map((fee) => ({ recipient: fee.recipient, token: fee.token, amount: String(fee.amount) })),
+    confirmations,
   });
   if (!saved) {
     throw Error("the tip could not be saved in this browser's storage, so nothing was sent");
   }
   useTipStore.setState((state) => ({ mined: resetFlags(state.mined), feeFailed: resetFlags(state.feeFailed), accepted: resetFlags(state.accepted) }));
-  await settle(account, parentCid);
+  await settle(account, parentCid, confirmations);
 };
 
 // a tip's reply is published once on its own; after a failed publish it is the user's call
@@ -564,7 +698,7 @@ interface UseTipResult {
   error: string | undefined;
   // the transfers are mined and the reply is being, or can be, published
   mined: boolean;
-  // the tip is out but its fee failed: resendFee pays it again
+  // the tip is out but one of its fees failed: resendFee pays it again
   feeFailed: boolean;
   // the reply was accepted and only the record is left to forget
   accepted: boolean;
@@ -573,14 +707,15 @@ interface UseTipResult {
   otherAccount: boolean;
   resendFee: () => Promise<void>;
   sendTip: (options: SendTipOptions) => Promise<void>;
-  // picks a tip up again after a reload or a failure: waits, pays an unpaid fee, publishes the reply
+  // picks a tip up again after a reload or a failure: waits, pays the unpaid fees, publishes the reply
   resumeTip: () => Promise<void>;
   // forgets the claim. The transfer itself can't be taken back.
   discardTip: () => void;
 }
 
-// Tipping the author of a comment: optional fee transfer and tip transfer, then a reply that claims them.
-const useTip = (comment: Comment | undefined, config: TippingConfig | undefined): UseTipResult => {
+// Tipping the author of a comment: the transfer of each fee and the tip transfer, then a reply that claims
+// them. `offerBlock` is why no tip is offered on the comment, where the caller knows of a reason.
+const useTip = (comment: Comment | undefined, config: TippingConfig | undefined, offerBlock?: string): UseTipResult => {
   const account = useAccount();
   const parentCid: string | undefined = comment?.cid;
   const pendingTip = useTipStore((state) => (parentCid ? state.pendingTips[parentCid] : undefined));
@@ -591,6 +726,14 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined)
   const accepted = useTipStore((state) => Boolean(parentCid && state.accepted[parentCid]));
   const publishedClaims = useTipStore((state) => state.publishedClaims);
   const otherAccount = Boolean(pendingTip?.accountId && pendingTip.accountId !== account?.id);
+  // what the community asks for now, on the chain of the tip in progress
+  const minConfirmations = pendingTip && config ? (config.minConfirmations[pendingTip.chainId] ?? 1) : undefined;
+  // Sending takes a while, and asks the user to confirm in between: it reads the reason as it is then,
+  // not as it was when the click was handled.
+  const latestOfferBlock = useRef(offerBlock);
+  useEffect(() => {
+    latestOfferBlock.current = offerBlock;
+  }, [offerBlock]);
 
   const publishCommentOptions = useMemo((): PublishCommentOptions | undefined => {
     // the challenge index comes from the community's current challenges, so a tip resumed after a
@@ -600,12 +743,27 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined)
       return undefined;
     }
     const { parentCid, txHash } = pendingTip;
+    // the claim names the transaction of every fee the tip owes, by the fee's recipient
+    const feeTxHashes: Record<string, string> = {};
+    for (const fee of pendingTip.fees ?? []) {
+      if (!fee.txHash) {
+        return undefined;
+      }
+      feeTxHashes[fee.recipient] = fee.txHash;
+    }
+    let claim: ReturnType<typeof getTipClaimPublishOptions>;
+    try {
+      claim = getTipClaimPublishOptions(buildTipClaim(pendingTip.chainId, txHash, feeTxHashes), config.challengeIndex);
+    } catch {
+      // a stored record that no claim can be built from: a throw here would blank the view
+      return undefined;
+    }
     return {
       communityAddress: pendingTip.communityAddress,
       parentCid,
       postCid: pendingTip.postCid,
       content: pendingTip.content,
-      ...getTipClaimPublishOptions(buildTipClaim(pendingTip.chainId, txHash, pendingTip.feeTxHash), config.challengeIndex),
+      ...claim,
       onChallengeVerification: (challengeVerification: ChallengeVerification, publication?: Comment) => {
         if (challengeVerification?.challengeSuccess === true) {
           // accepted: the claim is published, nothing is left to lose. A newer tip on the same
@@ -681,12 +839,12 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined)
     otherAccount,
     resendFee: async () => {
       if (parentCid) {
-        await run(parentCid, () => resendFee(account, parentCid));
+        await run(parentCid, () => resendFee(account, parentCid, minConfirmations));
       }
     },
     sendTip: async (options) => {
       if (comment?.cid && config) {
-        await run(comment.cid, () => start(account, comment, config, options));
+        await run(comment.cid, () => start(account, comment, config, options, () => latestOfferBlock.current));
       }
     },
     resumeTip: async () => {
@@ -697,7 +855,7 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined)
         setError(parentCid, undefined);
         await publishOnce(pendingTip?.txHash ?? parentCid, publishComment).catch((error: unknown) => setError(parentCid, getErrorMessage(error)));
       } else {
-        await run(parentCid, () => settle(account, parentCid));
+        await run(parentCid, () => settle(account, parentCid, minConfirmations));
       }
     },
     discardTip: () => {

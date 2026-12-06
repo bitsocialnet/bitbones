@@ -1,17 +1,16 @@
 import { Suspense, use } from 'react';
 import { Link } from 'react-router-dom';
 import { useAuthorAddress, useBlock, useComment, useComments } from '@bitsocial/bitsocial-react-hooks';
-import type { Comment } from '@bitsocial/bitsocial-react-hooks';
+import type { Comment, Community } from '@bitsocial/bitsocial-react-hooks';
 import utils from '../../lib/utils';
 import { getCommentLoadError } from '../../lib/load-errors';
 import FeedPost from '../feed-post';
 import { TipChecking, TipVerificationNote, TokenAmount } from '../tip-tools';
-import useTippingConfig from '../../hooks/use-tipping-config';
+import { useTipCommunity } from '../../hooks/use-tipping-config';
 import { useTipVerification } from '../../hooks/use-tip-verification';
 import useInspectedComment, { isSameComment } from '../../hooks/use-inspected-comment';
 import useInspectorAvailable from '../../hooks/use-inspector-available';
-import { claimsSameTransaction } from '../../lib/tipping';
-import type { TippingConfig } from '../../lib/tipping';
+import { sharesTransaction } from '../../lib/tipping';
 import styles from './tip-notification.module.css';
 
 const excerptLength = 80;
@@ -29,7 +28,8 @@ interface VerifiedTipNotificationProps {
   reply: Comment;
   // the tipped comment, which is the account's own
   parent: Comment;
-  config: TippingConfig;
+  // the loaded community, whose signature the two comments are validated against
+  community: Community;
   // the reply as the inbox holds it, which is what the row falls back to
   notification: Comment;
   rivals?: Comment[];
@@ -37,8 +37,8 @@ interface VerifiedTipNotificationProps {
 }
 
 // suspends while the tip is checked: the two wallet proofs behind it, then its transaction on its chain
-const VerifiedTipNotification = ({ reply, parent, config, notification, rivals, index }: VerifiedTipNotificationProps) => {
-  const verification = use(useTipVerification(reply, parent, config.community, rivals));
+const VerifiedTipNotification = ({ reply, parent, community, notification, rivals, index }: VerifiedTipNotificationProps) => {
+  const verification = use(useTipVerification(reply, parent, community, rivals));
   const { shortAuthorAddress } = useAuthorAddress({ comment: reply });
   const { blocked: hidden } = useBlock({ cid: reply.cid });
   const [inspectedComment, setInspectedComment] = useInspectedComment();
@@ -96,7 +96,7 @@ const isLoaded = (comment: Comment | undefined): comment is Comment => Boolean(c
 interface TipNotificationProps {
   // a reply to one of the account's comments that carries something shaped like a tip
   notification: Comment;
-  // the earlier replies to the same comment that claim the same transaction, as the inbox holds them
+  // the other replies to the same comment whose tip names one of its transactions, as the inbox holds them
   rivals?: Comment[];
   index?: number;
 }
@@ -105,20 +105,21 @@ interface TipNotificationProps {
 // wallet proofs and on its chain. Until then it is the reply's ordinary row, with a line that says
 // where the check stands.
 const TipNotification = ({ notification, rivals, index }: TipNotificationProps) => {
-  // a tip is shown only where the community advertises tipping/v1
-  const config = useTippingConfig(notification.communityAddress);
+  // a record is judged by the contract it names, whatever the community publishes now. Its comments are
+  // validated against the community's signature, so the community is waited for.
+  const community = useTipCommunity(notification.communityAddress);
   // where the inbox's copy came without its signed records, the reply is loaded
   const loadedReply: Comment = useComment(hasSignedRecords(notification) ? undefined : { commentCid: notification.cid });
   const reply = hasSignedRecords(notification) ? notification : loadedReply;
-  // The earlier claims are loaded the same way. One that could not be checked would not count as
-  // verified, and this reply would then show the same payment as a second tip.
+  // The replies that share a transaction are loaded the same way. One that could not be checked would not
+  // count as verified, and this reply would then show a payment that backs two tips as a tip.
   const rivalCidsToLoad = (rivals ?? []).flatMap((rival) => (hasSignedRecords(rival) ? [] : [String(rival.cid)]));
   const { comments: loadedRivals, state: rivalsState } = useComments(rivalCidsToLoad.length ? { commentCids: rivalCidsToLoad } : undefined);
   const checkedRivals = (rivals ?? []).map((rival) => (hasSignedRecords(rival) ? rival : loadedRivals[rivalCidsToLoad.indexOf(String(rival.cid))]));
   // the tipped comment, whose author's wallet the tip must have been sent to
   const parent: Comment = useComment({ commentCid: notification.parentCid });
-  if (!config) {
-    return <FeedPost index={index} post={notification} />;
+  if (!community) {
+    return <FeedPost index={index} post={notification} note={<TipChecking />} />;
   }
   // A load that failed is not waited for. Without the reply or the tipped comment the tip can't be
   // checked, and the row says so. (The hooks report no failed load for the account's own comment.)
@@ -127,16 +128,16 @@ const TipNotification = ({ notification, rivals, index }: TipNotificationProps) 
     return <FeedPost index={index} post={notification} note={<span className={styles.unchecked}>tip not checked: {failedLoad} failed to load</span>} />;
   }
   const checking = <FeedPost index={index} post={notification} note={<TipChecking />} />;
-  // useComments is failed once none of the earlier claims is still loading and one failed: one that
+  // useComments is failed once none of those replies is still loading and one failed: one that
   // did not load can't be checked, and takes nothing from this reply
   if (!isLoaded(reply) || !isLoaded(parent) || (rivalsState !== 'failed' && !checkedRivals.every(isLoaded))) {
     return checking;
   }
-  // the live update of an earlier reply may by now carry another tip, which is no claim on this one
-  const settledRivals = checkedRivals.filter(isLoaded).filter((rival) => claimsSameTransaction(rival, reply));
+  // the live update of another reply may by now carry another tip, which is no claim on this one
+  const settledRivals = checkedRivals.filter(isLoaded).filter((rival) => sharesTransaction(rival, reply));
   return (
     <Suspense fallback={checking}>
-      <VerifiedTipNotification reply={reply} parent={parent} config={config} notification={notification} rivals={settledRivals} index={index} />
+      <VerifiedTipNotification reply={reply} parent={parent} community={community} notification={notification} rivals={settledRivals} index={index} />
     </Suspense>
   );
 };

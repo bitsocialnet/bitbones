@@ -8,7 +8,8 @@ import {
   getTip,
   getTipCheck,
   getTipCheckError,
-  getEarlierTipClaims,
+  getSharedTransactionClaims,
+  getTipRecipientWallets,
   getTipReplies,
   getVerifiedTipKey,
   sumTips,
@@ -114,14 +115,19 @@ const getVerificationEntry = (
             ? verifyCheckedTip(
                 { check, offlineError: getTipCheckError(check), replyCid: String(reply.cid), parentCid: String(parent.cid), rpcUrl },
                 async (rpcUrl, tip) => {
-                  // the transaction has to be sent by one of the tipper's proven wallets, and end with the binding of the tipped comment
+                  // every transaction has to be sent by one of the tipper's proven wallets and end with the binding of
+                  // the tipped comment, and the tip is the first transfer to a wallet the tipped author proved
                   const senders = await getProvenWalletAddresses(reply, undefined, community);
+                  const recipients = getTipRecipientWallets(await getProvenWalletAddresses(parent, undefined, community), senders);
                   // The lookup on the chain is kept apart from the wallet-proof check: by the tip and the
                   // wallets it was checked against. Every vote or reply re-signs a comment's update, which
                   // changes the input of the offline check and not the transaction, so it must not ask the
                   // chain again.
-                  const lookupKey = [resultKey, rpcUrl, attempt, ...senders.map((sender) => sender.toLowerCase()).sort()].join('\n');
-                  return lookups.get(lookupKey) ?? remember(lookups, lookupKey, checkTipOnChain(rpcUrl, tip, senders, getParentBindingSuffix(String(parent.cid))));
+                  const sorted = (addresses: string[]) => addresses.map((address) => address.toLowerCase()).sort();
+                  const lookupKey = [resultKey, rpcUrl, attempt, ...sorted(senders), '', ...sorted(recipients)].join('\n');
+                  return (
+                    lookups.get(lookupKey) ?? remember(lookups, lookupKey, checkTipOnChain(rpcUrl, tip, senders, recipients, getParentBindingSuffix(String(parent.cid))))
+                  );
                 },
               )
             : undefined,
@@ -138,11 +144,11 @@ const getVerificationEntry = (
   return { key, verification };
 };
 
-// The verification of a reply's tip among the earlier replies that claim the same transaction: a
-// repeat once one of those verifies. Each of them is verified on its own, against the same comment.
+// The verification of a reply's tip among the other replies whose tip names one of its transactions:
+// shared, and no tip, once one of those verifies. Each of them is verified on its own, against the same comment.
 const getRankedEntry = (
   reply: Comment | undefined,
-  earlierClaims: Comment[] | undefined,
+  sharedClaims: Comment[] | undefined,
   parent: Comment | undefined,
   community: Community | undefined,
   rpcUrl: string | undefined,
@@ -150,58 +156,58 @@ const getRankedEntry = (
 ): VerificationEntry | undefined => {
   const getEntry = (claim: Comment | undefined) => getVerificationEntry(claim, parent, community, rpcUrl, getAttempt(getResultKey(claim, parent)));
   const own = getEntry(reply);
-  const earlier = (earlierClaims ?? []).flatMap((claim) => getEntry(claim) ?? []);
-  if (!own || !earlier.length) {
+  const shared = (sharedClaims ?? []).flatMap((claim) => getEntry(claim) ?? []);
+  if (!own || !shared.length) {
     return own;
   }
-  const key = [own.key, ...earlier.map((entry) => entry.key)].join('\n\n');
+  const key = [own.key, ...shared.map((entry) => entry.key)].join('\n\n');
   const verification =
     ranked.get(key) ??
     remember(
       ranked,
       key,
-      Promise.all([own.verification, ...earlier.map((entry) => entry.verification)]).then(([verification, ...earlierVerifications]) =>
-        rankTipVerification(verification, earlierVerifications),
+      Promise.all([own.verification, ...shared.map((entry) => entry.verification)]).then(([verification, ...sharedVerifications]) =>
+        rankTipVerification(verification, sharedVerifications),
       ),
     );
   return { key, verification };
 };
 
-// Whether the tip a reply carries is shown: its wallet proofs verify, its transaction is the one it
-// claims, as looked up on its chain or as stored from an earlier lookup, and no earlier reply holds
-// the same transaction (`earlierClaims`, from getTipRivals). The promise is deferred: while a newer
+// Whether the tip a reply carries is shown: its wallet proofs verify, its transactions are the ones it
+// names, as looked up on its chain or as stored from an earlier lookup, and no other reply's verified
+// tip names one of them (`sharedClaims`, from getTipRivals). The promise is deferred: while a newer
 // check runs, after a retry or an update of either comment, the last answer stays on screen instead
 // of the Suspense fallback.
 export const useTipVerification = (
   reply: Comment | undefined,
   parent: Comment | undefined,
   community?: Community,
-  earlierClaims?: Comment[],
+  sharedClaims?: Comment[],
 ): Promise<TipVerification | undefined> => {
-  // the earlier claims name the same transaction, so they are on the same chain
+  // the shared claims name the same transaction, so they are on the same chain
   const rpcUrl = useTippingRpcUrl(getTip(reply)?.chainId);
-  const resultKeys = [reply, ...(earlierClaims ?? [])].map((claim) => getResultKey(claim, parent));
+  const resultKeys = [reply, ...(sharedClaims ?? [])].map((claim) => getResultKey(claim, parent));
   // one string, so a recheck of any of them reads the verification again and nothing else does
   const attempts = useTipRecheckStore((state) => resultKeys.map((resultKey) => (resultKey ? (state.attempts[resultKey] ?? 0) : 0)).join(','))
     .split(',')
     .map(Number);
   const getAttempt = (resultKey: string | undefined) => attempts[resultKeys.indexOf(resultKey)] ?? 0;
-  return useDeferredValue(getRankedEntry(reply, earlierClaims, parent, community, rpcUrl, getAttempt)?.verification ?? noVerification);
+  return useDeferredValue(getRankedEntry(reply, sharedClaims, parent, community, rpcUrl, getAttempt)?.verification ?? noVerification);
 };
 
 // What a comment was tipped: the verified tips on its loaded replies, summed per chain and token. A
 // community cannot write to the tipped comment's own update, so this is the only total there is, and
-// it covers only the replies the client has loaded. A transaction that several replies claim is
-// counted once.
+// it covers only the replies the client has loaded. Tips that share a transaction are left out, and a
+// fee is never added.
 export const useVerifiedTipTotals = (parent: Comment | undefined, replies: (Comment | undefined)[] | undefined, community?: Community): Promise<TipTotal[]> => {
   const chainProviders = useAccount()?.chainProviders;
   // a tip can be on any chain, so any RPC url that is set or any recheck reads the totals again
   const rpcUrlOverrides = useTippingSettingsStore((state) => state.rpcUrls);
   const attempts = useTipRecheckStore((state) => state.attempts);
-  const earlierClaims = getEarlierTipClaims(replies);
+  const sharedClaims = getSharedTransactionClaims(replies);
   const entries = getTipReplies(parent, replies).flatMap((reply) => {
     const rpcUrl = rpcUrlOverrides[String(getTip(reply)?.chainId)] || getTippingRpcUrl(getTip(reply)?.chainId, chainProviders);
-    return getRankedEntry(reply, earlierClaims.get(String(reply.cid)), parent, community, rpcUrl, (resultKey) => attempts[resultKey ?? ''] ?? 0) ?? [];
+    return getRankedEntry(reply, sharedClaims.get(String(reply.cid)), parent, community, rpcUrl, (resultKey) => attempts[resultKey ?? ''] ?? 0) ?? [];
   });
   const key = entries.map((entry) => entry.key).join('\n\n\n');
   return useDeferredValue(

@@ -13,7 +13,7 @@ let lastVirtuosoState: StateSnapshot | undefined;
 function Inbox() {
   const { notifications, markAsRead } = useNotifications();
   const account = useAccount();
-  // one payment claimed by several replies is one tip, kept by the earliest of them that verifies
+  // one payment backs one tip: replies whose verified tips name the same transaction are none of them a tip
   const tipRivals = getTipRivals(notifications);
   const unreadNotificationCount = account?.unreadNotificationCount;
 

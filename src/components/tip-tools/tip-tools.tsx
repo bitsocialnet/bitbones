@@ -1,4 +1,4 @@
-import { Suspense, use, useState, type MouseEvent } from 'react';
+import { Fragment, Suspense, use, useState, type MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
 import { useAccount, useComment } from '@bitsocial/bitsocial-react-hooks';
 import type { Comment, Community } from '@bitsocial/bitsocial-react-hooks';
@@ -7,15 +7,16 @@ import {
   getDecimalsInputIssue,
   getParentBindingSuffix,
   getProvenWalletAddresses,
-  getEarlierTipClaims,
-  getRequiredFee,
+  getOwedFees,
+  getSharedTransactionClaims,
   getTip,
   getTipAmountError,
   getTipReplies,
   getTokenKey,
   getTipCheck,
   getTipCheckError,
-  getTipFeeConfigError,
+  getTipRecipientWallets,
+  isBurnAddress,
   parseTokenAmount,
   walletSignatureType,
 } from '../../lib/tipping';
@@ -23,10 +24,12 @@ import type { Tip, TipToken, TipTokenType, TippingConfig } from '../../lib/tippi
 import { withLatestTip } from '../../lib/tipping-comment';
 import { checkTipOnChain, getBalanceOnce, getTokenInfo } from '../../lib/tipping-chain';
 import type { OnChainTipResult } from '../../lib/tipping-chain';
-import { getOnChainError, getTipErrorReport } from '../../lib/tipping-verification';
+import { getOnChainFactsError, getTipErrorReport } from '../../lib/tipping-verification';
 import type { TipVerification } from '../../lib/tipping-verification';
 import { getInAppWallet } from '../../hooks/use-in-app-wallet';
 import useTip, { useHasPendingTip } from '../../hooks/use-tip';
+import useTipOfferBlock from '../../hooks/use-tip-offer';
+import { useTipCommunity } from '../../hooks/use-tipping-config';
 import { recheckTip, useTipVerification, useVerifiedTipTotals } from '../../hooks/use-tip-verification';
 import { useTippingRpcUrl } from '../../hooks/use-tipping-settings';
 import styles from './tip-tools.module.css';
@@ -69,10 +72,10 @@ interface TipVerificationNoteProps {
 // no amount, as nothing about the tip is established.
 export const TipVerificationNote = ({ verification }: TipVerificationNoteProps) => {
   const [copied, setCopied] = useState(false);
-  if (verification.status === 'repeated') {
+  if (verification.status === 'shared') {
     return (
-      <span className={styles.dim} title='one payment counts as one tip, and the earliest reply whose claim verifies keeps it'>
-        repeats a tip an earlier reply holds
+      <span className={styles.dim} title='one payment backs one tip: when the verified tips of two replies name the same transaction, neither is counted'>
+        shares a transaction with another reply's tip
       </span>
     );
   }
@@ -108,27 +111,31 @@ export const TipVerificationNote = ({ verification }: TipVerificationNoteProps) 
 export const TipChecking = () => <span className={styles.dim}>checking tip…</span>;
 
 interface TipLineProps {
-  // the community's tipping options: a tip is shown only where the community advertises tipping/v1
-  config?: TippingConfig;
   comment?: Comment;
   // the live version of the comment, where one has arrived
   updatedComment?: Comment;
-  // the earlier replies to the same comment that claim the same transaction, from getTipRivals
+  // the other replies to the same comment whose tip names one of this one's transactions, from getTipRivals
   rivals?: Comment[];
 }
 
 interface VerifiedTipLineProps {
-  config?: TippingConfig;
-  comment?: Comment;
+  comment: Comment;
   rivals?: Comment[];
 }
 
-// suspends while the tip is checked: the two wallet proofs behind it, then its transaction on its chain
-const VerifiedTipLine = ({ config, comment, rivals }: VerifiedTipLineProps) => {
+// what a tip paid on top, each fee with the address it went to. A fee is called burned only when that
+// address is a burn address: nothing else in a record shows who controls an address.
+const getFeesTitle = (tip: Tip): string =>
+  tip.fees.map((fee) => `, fee of ${fee.amount} base units to ${fee.recipient}${isBurnAddress(fee.recipient) ? ' (burned)' : ''} in ${fee.txHash}`).join('');
+
+// suspends while the tip is checked: the two wallet proofs behind it, then its transactions on its chain
+const VerifiedTipLine = ({ comment, rivals }: VerifiedTipLineProps) => {
+  // a record is judged by the contract it names, whatever the community publishes now
+  const community = useTipCommunity(comment.communityAddress);
   // the tipped comment, whose author's wallet the tip must have been sent to. Not fetched: a tip
   // whose parent is not loaded can't be verified, so it is not shown.
-  const parent: Comment = useComment({ commentCid: comment?.parentCid, onlyIfCached: true });
-  const verification = use(useTipVerification(comment, parent, config?.community, rivals));
+  const parent: Comment = useComment({ commentCid: comment.parentCid, onlyIfCached: true });
+  const verification = use(useTipVerification(community ? comment : undefined, parent, community, rivals));
   if (!verification) {
     return null;
   }
@@ -138,7 +145,7 @@ const VerifiedTipLine = ({ config, comment, rivals }: VerifiedTipLineProps) => {
   }
   const { tip } = verification;
   return (
-    <span className={styles.tip} title={`tip ${tip.txHash} on chain id ${tip.chainId} from ${tip.from} to ${tip.to}`}>
+    <span className={styles.tip} title={`tip ${tip.txHash} on chain id ${tip.chainId} from ${tip.from} to ${tip.to}${getFeesTitle(tip)}`}>
       tipped <TokenAmount chainId={tip.chainId} type={tip.type} address={tip.token} amount={tip.amount} />
       {tip.tokenId !== undefined && ` #${tip.tokenId}`}
     </span>
@@ -147,22 +154,21 @@ const VerifiedTipLine = ({ config, comment, rivals }: VerifiedTipLineProps) => {
 
 // The tip a reply carries, as the community wrote it to the comment update. Shown only once the
 // tipper's and the tipped author's wallet proofs verify and are the tip's sender and receiver, and
-// its transaction is found on its chain to be that transfer.
-export const TipLine = ({ config, comment, updatedComment, rivals }: TipLineProps) => {
+// its transactions, the tip's and each fee's, are found on its chain to carry what the record says.
+export const TipLine = ({ comment, updatedComment, rivals }: TipLineProps) => {
   const latest = withLatestTip(comment, updatedComment);
   // most replies carry no tip, and those mount nothing
-  if (!config || !getTip(latest)) {
+  if (!latest || !getTip(latest)) {
     return null;
   }
   return (
     <Suspense fallback={<TipChecking />}>
-      <VerifiedTipLine config={config} comment={latest} rivals={rivals} />
+      <VerifiedTipLine comment={latest} rivals={rivals} />
     </Suspense>
   );
 };
 
 interface TipTotalsProps {
-  config?: TippingConfig;
   comment?: Comment;
   replies?: (Comment | undefined)[];
   // the live version of each reply, by the same index, where one has arrived
@@ -170,17 +176,17 @@ interface TipTotalsProps {
 }
 
 interface VerifiedTipTotalsProps {
-  config?: TippingConfig;
   comment: Comment;
   replies: (Comment | undefined)[];
 }
 
 interface TipRowProps {
-  config?: TippingConfig;
+  // the loaded community, whose signature the two comments are validated against
+  community?: Community;
   comment: Comment;
   reply: Comment;
   tip: Tip;
-  // the earlier replies that claim the same transaction: once one verifies, this one is not in the totals
+  // the other replies whose tip names one of its transactions: once one verifies, neither is in the totals
   rivals?: Comment[];
 }
 
@@ -191,8 +197,8 @@ const useTipCheckResult = (comment: Comment, reply: Comment, community?: Communi
 };
 
 // whether the tip is in the totals: the same verification that decides whether it is shown
-const TipStatus = ({ config, comment, reply, rivals }: Omit<TipRowProps, 'tip'>) => {
-  const verification = use(useTipVerification(reply, comment, config?.community, rivals));
+const TipStatus = ({ community, comment, reply, rivals }: Omit<TipRowProps, 'tip'>) => {
+  const verification = use(useTipVerification(reply, comment, community, rivals));
   if (!verification) {
     return <span className={styles.error}>unverified</span>;
   }
@@ -201,19 +207,20 @@ const TipStatus = ({ config, comment, reply, rivals }: Omit<TipRowProps, 'tip'>)
 
 const yesNo = (value: boolean): string => (value ? 'yes' : 'no');
 
-const TipCheckDetails = ({ config, comment, reply }: Omit<TipRowProps, 'tip' | 'rivals'>) => {
-  const { check, error } = useTipCheckResult(comment, reply, config?.community);
+const TipCheckDetails = ({ community, comment, reply }: Omit<TipRowProps, 'tip' | 'rivals'>) => {
+  const { check, error } = useTipCheckResult(comment, reply, community);
   if (!check) {
     return null;
   }
   return (
     <>
-      <dd className={error ? styles.error : undefined}>{error ? `unverified: ${error}` : 'verified'}</dd>
+      <dd className={error ? styles.error : undefined}>{error ? `wallet check failed: ${error}` : 'wallet-checked'}</dd>
       <dt>checked</dt>
       <dd>
-        reply to the tipped comment: {yesNo(check.isReplyToParent)}; sender is a wallet the tipper proved: {yesNo(check.senderProven)}; receiver is a wallet the tipped
-        author proved: {yesNo(check.receiverProven)}. The wallet proofs are checked in this client. A tip is shown and counted once its transaction is found on its chain;
-        the lookup below shows each result, and the fee's.
+        reply to the tipped comment: {yesNo(check.isReplyToParent)}; signed by another key than the tipped comment: {yesNo(check.differentAuthors)}; sender is a wallet
+        the tipper proved: {yesNo(check.senderProven)}; receiver is a wallet the tipped author proved and the tipper did not: {yesNo(check.receiverProven)}. The wallet
+        proofs are checked in this client, and show whose the two wallets are, not that anything was paid. A tip is shown and counted once its transactions are found on
+        its chain; the lookup below shows the result for the tip and for each fee.
       </dd>
     </>
   );
@@ -221,9 +228,9 @@ const TipCheckDetails = ({ config, comment, reply }: Omit<TipRowProps, 'tip' | '
 
 type OnChainState = { status: 'idle' } | { status: 'checking' } | { status: 'done'; result: OnChainTipResult } | { status: 'error'; message: string };
 
-// Looks the tip's and its fee's transactions up through the RPC set for the chain, and shows what each
+// Looks the tip's and its fees' transactions up through the RPC set for the chain, and shows what each
 // result was. On a click: the lookup that decides whether a tip is shown is kept, and this one is not.
-const OnChainCheck = ({ comment, reply, tip, config }: Pick<TipRowProps, 'comment' | 'reply' | 'tip' | 'config'>) => {
+const OnChainCheck = ({ comment, reply, tip, community }: Pick<TipRowProps, 'comment' | 'reply' | 'tip' | 'community'>) => {
   const rpcUrl = useTippingRpcUrl(tip.chainId);
   const [state, setState] = useState<OnChainState>({ status: 'idle' });
   const verify = () => {
@@ -231,20 +238,17 @@ const OnChainCheck = ({ comment, reply, tip, config }: Pick<TipRowProps, 'commen
       return;
     }
     setState({ status: 'checking' });
-    // the transaction has to be sent by one of the tipper's proven wallets, and end with the binding of the tipped comment
-    getProvenWalletAddresses(reply, undefined, config?.community)
-      .then((senders) => checkTipOnChain(rpcUrl, tip, senders, getParentBindingSuffix(String(comment.cid))))
+    // every transaction has to be sent by one of the tipper's proven wallets and end with the binding of the
+    // tipped comment, and the tip is the first transfer to a wallet the tipped author proved
+    Promise.all([getProvenWalletAddresses(reply, undefined, community), getProvenWalletAddresses(comment, undefined, community)])
+      .then(([senders, recipients]) => checkTipOnChain(rpcUrl, tip, senders, getTipRecipientWallets(recipients, senders), getParentBindingSuffix(String(comment.cid))))
       .then(
         (result) => setState({ status: 'done', result }),
         (error: unknown) => setState({ status: 'error', message: error instanceof Error ? error.message : String(error) }),
       );
   };
-  const error =
-    state.status === 'done'
-      ? (getOnChainError(state.result.tip, 'tip') ??
-        (state.result.fee ? getOnChainError(state.result.fee, 'fee') : undefined) ??
-        (config ? getTipFeeConfigError(config, tip) : undefined))
-      : undefined;
+  const error = state.status === 'done' ? getOnChainFactsError(state.result) : undefined;
+  const hasFees = tip.fees.length > 0;
   return (
     <>
       <dt>on chain</dt>
@@ -272,9 +276,8 @@ const OnChainCheck = ({ comment, reply, tip, config }: Pick<TipRowProps, 'commen
             <span className={styles.error}>not verified: {error}</span>
           ) : (
             <span className={styles.dim}>
-              verified on chain: the tip{tip.fee && ' and its fee'} {tip.fee ? 'were' : 'was'} mined, sent by the tipper, bound to this comment, and{' '}
-              {tip.fee ? 'match' : 'matches'} what the community wrote
-              {config ? ', and the fee follows the community config' : ''}
+              verified on chain: the tip{hasFees && (tip.fees.length > 1 ? ' and its fees' : ' and its fee')} {hasFees ? 'were' : 'was'} mined, sent by the tipper, bound
+              to this comment, and {hasFees ? 'carry' : 'carries'} what the community wrote
             </span>
           ))}
       </dd>
@@ -283,7 +286,7 @@ const OnChainCheck = ({ comment, reply, tip, config }: Pick<TipRowProps, 'commen
 };
 
 // one tip of the list. It shows at once, and says "verifying" until its own check is done.
-const TipRow = ({ config, comment, reply, tip, rivals }: TipRowProps) => (
+const TipRow = ({ community, comment, reply, tip, rivals }: TipRowProps) => (
   <li>
     <details>
       <summary>
@@ -291,13 +294,13 @@ const TipRow = ({ config, comment, reply, tip, rivals }: TipRowProps) => (
         {tip.tokenId !== undefined && ` #${tip.tokenId}`} from {reply.author?.shortAddress ?? reply.author?.address}{' '}
         <span className={styles.dim}>{formatTipTime(reply.timestamp)}</span>{' '}
         <Suspense fallback={<span className={styles.dim}>verifying...</span>}>
-          <TipStatus config={config} comment={comment} reply={reply} rivals={rivals} />
+          <TipStatus community={community} comment={comment} reply={reply} rivals={rivals} />
         </Suspense>
       </summary>
       <dl className={styles.tipDetails}>
         <dt>status</dt>
         <Suspense fallback={<dd className={styles.dim}>verifying the wallet proofs...</dd>}>
-          <TipCheckDetails comment={comment} reply={reply} />
+          <TipCheckDetails community={community} comment={comment} reply={reply} />
         </Suspense>
         <dt>message</dt>
         <dd>{reply.content || <span className={styles.dim}>none</span>}</dd>
@@ -325,16 +328,16 @@ const TipRow = ({ config, comment, reply, tip, rivals }: TipRowProps) => (
         <dd>{tip.chainId}</dd>
         <dt>transaction</dt>
         <dd>{tip.txHash}</dd>
-        {tip.fee && (
-          <>
-            <dt>fee</dt>
+        {tip.fees.map((fee) => (
+          <Fragment key={fee.recipient}>
+            <dt>{isBurnAddress(fee.recipient) ? 'fee, burned' : 'fee'}</dt>
             <dd>
-              <TokenAmount chainId={tip.chainId} type={tip.fee.token ? 'erc20' : 'native'} address={tip.fee.token} amount={tip.fee.amount} /> to {tip.fee.to}, transaction{' '}
-              {tip.fee.txHash}
+              <TokenAmount chainId={tip.chainId} type={fee.token ? 'erc20' : 'native'} address={fee.token} amount={fee.amount} /> to {fee.recipient}, transaction{' '}
+              {fee.txHash}
             </dd>
-          </>
-        )}
-        <OnChainCheck comment={comment} reply={reply} tip={tip} config={config} />
+          </Fragment>
+        ))}
+        <OnChainCheck comment={comment} reply={reply} tip={tip} community={community} />
         <dt>reply</dt>
         <dd>{reply.cid}</dd>
       </dl>
@@ -343,7 +346,7 @@ const TipRow = ({ config, comment, reply, tip, rivals }: TipRowProps) => (
 );
 
 interface TipListProps {
-  config?: TippingConfig;
+  community?: Community;
   comment: Comment;
   replies: (Comment | undefined)[];
 }
@@ -351,9 +354,9 @@ interface TipListProps {
 const formatTipTime = (timestamp: unknown): string => (typeof timestamp === 'number' ? new Date(timestamp * 1000).toLocaleString() : 'unknown');
 
 // Every tip the loaded replies claim for the comment, newest first, each with its own verification
-// state. A tip that does not verify, or that repeats an earlier reply's, is listed and is not in the totals.
-const TipList = ({ config, comment, replies }: TipListProps) => {
-  const rivals = getEarlierTipClaims(replies);
+// state. A tip that does not verify, or that shares a transaction with another reply's, is listed and is not in the totals.
+const TipList = ({ community, comment, replies }: TipListProps) => {
+  const rivals = getSharedTransactionClaims(replies);
   const entries = getTipReplies(comment, replies)
     .flatMap((reply) => {
       const tip = getTip(reply);
@@ -363,21 +366,26 @@ const TipList = ({ config, comment, replies }: TipListProps) => {
   return (
     <ul className={styles.tipList}>
       {entries.map(({ reply, tip }) => (
-        <TipRow key={reply.cid ?? tip.txHash} config={config} comment={comment} reply={reply} tip={tip} rivals={rivals.get(String(reply.cid))} />
+        <TipRow key={reply.cid ?? tip.txHash} community={community} comment={comment} reply={reply} tip={tip} rivals={rivals.get(String(reply.cid))} />
       ))}
     </ul>
   );
 };
 
-const VerifiedTipTotals = ({ config, comment, replies }: VerifiedTipTotalsProps) => {
+const VerifiedTipTotals = ({ comment, replies }: VerifiedTipTotalsProps) => {
   const [isListOpen, setIsListOpen] = useState(false);
-  const totals = use(useVerifiedTipTotals(comment, replies, config?.community));
+  // a record is judged by the contract it names, whatever the community publishes now
+  const community = useTipCommunity(comment.communityAddress);
+  const totals = use(useVerifiedTipTotals(community ? comment : undefined, replies, community));
   if (!totals.length) {
     return null;
   }
   return (
     <>
-      <span className={styles.tip} title='summed per chain and token from the tips on the loaded replies that are verified on their chain'>
+      <span
+        className={styles.tip}
+        title='summed per chain and token from the tips on the loaded replies that are verified on their chain. Fees are not added, and replies that are not loaded are not counted.'
+      >
         tips:{' '}
         {totals.map((total, index) => (
           <span key={getTokenKey({ ...total, address: total.token })}>
@@ -401,7 +409,7 @@ const VerifiedTipTotals = ({ config, comment, replies }: VerifiedTipTotalsProps)
       {isListOpen && (
         <div className={styles.tipListWrapper} onClick={stopPropagation}>
           <Suspense fallback={<span className={styles.dim}>checking the tips...</span>}>
-            <TipList config={config} comment={comment} replies={replies} />
+            <TipList community={community} comment={comment} replies={replies} />
           </Suspense>
         </div>
       )}
@@ -412,14 +420,14 @@ const VerifiedTipTotals = ({ config, comment, replies }: VerifiedTipTotalsProps)
 // what a comment was tipped, summed from its loaded replies, one total per token. A tip that does
 // not verify against its tipper's and this comment's author's wallets, or whose transaction is not
 // found on its chain to be that transfer, is left out.
-export const TipTotals = ({ config, comment, replies, updatedReplies }: TipTotalsProps) => {
+export const TipTotals = ({ comment, replies, updatedReplies }: TipTotalsProps) => {
   const latestReplies = replies?.map((reply, index) => withLatestTip(reply, updatedReplies?.[index])) ?? [];
-  if (!config || !comment || !getTipReplies(comment, latestReplies).length) {
+  if (!comment || !getTipReplies(comment, latestReplies).length) {
     return null;
   }
   return (
     <Suspense fallback={null}>
-      <VerifiedTipTotals config={config} comment={comment} replies={latestReplies} />
+      <VerifiedTipTotals comment={comment} replies={latestReplies} />
     </Suspense>
   );
 };
@@ -465,14 +473,13 @@ const TokenBalance = (props: TokenBalanceProps) => (
 );
 
 interface TipInputsProps {
-  config: TippingConfig;
   tokens: TipToken[];
   // a tip is under way
   busy: boolean;
   sendTip: (options: { token: TipToken; amountOrTokenId: bigint; content: string }) => Promise<void>;
 }
 
-const LoadedTipInputs = ({ config, tokens, busy, sendTip }: TipInputsProps) => {
+const LoadedTipInputs = ({ tokens, busy, sendTip }: TipInputsProps) => {
   const [tokenKey, setTokenKey] = useState(getTokenKey(tokens[0]));
   const [amountText, setAmountText] = useState('');
   const [content, setContent] = useState('');
@@ -501,7 +508,8 @@ const LoadedTipInputs = ({ config, tokens, busy, sendTip }: TipInputsProps) => {
         ? 'invalid token id'
         : undefined
       : getTipAmountError(token, amountOrTokenId);
-  const fee = amountOrTokenId !== undefined && !inputError ? getRequiredFee(config, token, token.type === 'erc721' ? 0n : amountOrTokenId) : undefined;
+  // every fee the tip owes, each paid on top of it to its own recipient
+  const fees = amountOrTokenId !== undefined && !inputError ? getOwedFees(token, token.type === 'erc721' ? 0n : amountOrTokenId) : [];
 
   return (
     <>
@@ -539,14 +547,15 @@ const LoadedTipInputs = ({ config, tokens, busy, sendTip }: TipInputsProps) => {
             minimum <TokenAmount chainId={token.chainId} type={token.type} address={token.address} amount={token.minAmount} />.{' '}
           </>
         )}
-        {fee ? (
-          <>
-            community fee <TokenAmount chainId={token.chainId} type={fee.token ? 'erc20' : 'native'} address={fee.token} amount={fee.amount} />, paid on top in a second
-            transaction.
-          </>
-        ) : (
-          amountText && (inputError ?? 'no community fee.')
-        )}
+        {fees.length
+          ? fees.map((fee, index) => (
+              <Fragment key={fee.recipient}>
+                {index > 0 && ' '}
+                fee <TokenAmount chainId={token.chainId} type={fee.token ? 'erc20' : 'native'} address={fee.token} amount={fee.amount} /> to {fee.recipient}
+                {isBurnAddress(fee.recipient) && ' (burned)'}, paid on top in its own transaction.
+              </Fragment>
+            ))
+          : amountText && (inputError ?? 'no fee.')}
       </span>
     </>
   );
@@ -555,7 +564,14 @@ const LoadedTipInputs = ({ config, tokens, busy, sendTip }: TipInputsProps) => {
 // The form, and the state of a tip already under way. A tip that was sent but whose reply is not
 // accepted yet is listed with a way to continue, since its transfer can't be taken back.
 const TipForm = ({ comment, config, tokens }: TipFormProps) => {
-  const { pendingTip, status, error, mined, feeFailed, accepted, claimPublished, otherAccount, sendTip, resumeTip, resendFee, discardTip } = useTip(comment, config);
+  // why no tip is offered on this comment: the community would refuse the reply, or never show its tip
+  const offerBlock = useTipOfferBlock(comment, config.community);
+  const { pendingTip, status, error, mined, feeFailed, accepted, claimPublished, otherAccount, sendTip, resumeTip, resendFee, discardTip } = useTip(
+    comment,
+    config,
+    offerBlock,
+  );
+  const feeHashes = (pendingTip?.fees ?? []).flatMap((fee) => (fee.txHash ? [`fee ${fee.txHash}`] : []));
   const discard = () => {
     if (
       window.confirm(
@@ -572,7 +588,7 @@ const TipForm = ({ comment, config, tokens }: TipFormProps) => {
     <div className={styles.form} onClick={stopPropagation}>
       {pendingTip ? (
         <>
-          <span className={styles.dim} title={pendingTip.feeTxHash ? `fee ${pendingTip.feeTxHash}` : undefined}>
+          <span className={styles.dim} title={feeHashes.length ? feeHashes.join(', ') : undefined}>
             {pendingTip.txHash ? `tip ${mined ? 'sent' : 'signed, not confirmed yet'} in ${pendingTip.txHash}` : 'tip not sent yet'}
           </span>
           {!status &&
@@ -606,9 +622,11 @@ const TipForm = ({ comment, config, tokens }: TipFormProps) => {
               </>
             ))}
         </>
+      ) : offerBlock ? (
+        <span className={styles.dim}>no tip can be sent: {offerBlock}</span>
       ) : tokens.length ? (
         <Suspense fallback={<span className={styles.dim}>reading the token...</span>}>
-          <LoadedTipInputs config={config} tokens={tokens} busy={Boolean(status)} sendTip={sendTip} />
+          <LoadedTipInputs tokens={tokens} busy={Boolean(status)} sendTip={sendTip} />
         </Suspense>
       ) : null}
       {status && <span className={[styles.line, styles.status].join(' ')}>{status}</span>}

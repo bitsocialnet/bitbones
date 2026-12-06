@@ -85,7 +85,7 @@ const InAppWallet = () => {
   const tokens = new Map<string, TipToken>();
   for (const community of communities) {
     for (const token of getTippingConfig(community)?.tokens ?? []) {
-      tokens.set(getTokenKey({ chainId: token.chainId, type: 'native' }), { chainId: token.chainId, type: 'native' });
+      tokens.set(getTokenKey({ chainId: token.chainId, type: 'native' }), { chainId: token.chainId, type: 'native', fees: [] });
       tokens.set(getTokenKey(token), token);
     }
   }
