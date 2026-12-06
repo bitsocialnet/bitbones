@@ -62,6 +62,8 @@ import {
   getTokenInfo,
   getSignedNonce,
   isTransferDead,
+  batchImplementation,
+  signBatch,
   signTransfer,
   simulateTransfer,
   waitForTransaction,
@@ -1440,6 +1442,59 @@ test('a mined transfer that delivered less than was sent, or nothing, is a faile
   const chain = await startChain({ receipt: receiptWith([]), head: 16 });
   await waitForTransaction(chain.url, hash);
   await chain.close();
+});
+
+test('a tip and its token fees are signed as one transaction the wallet sends to itself, the tip first', async () => {
+  const chain = await startChain();
+  try {
+    const privateKey = `0x${'02'.repeat(32)}`;
+    const wallet = privateKeyToAccount(privateKey).address;
+    const parentBinding = getParentBindingSuffix('QmYwAPJzv5CZsnA625s3Xf2nemtYgPpHdWEz79ojWnPbdG');
+    const erc20 = { chainId: 11155111, type: 'erc20', address: usdc.toLowerCase() };
+    const recipient = '0x5555555555555555555555555555555555555555';
+    const transfers = [
+      { token: erc20, to: recipient, amountOrTokenId: 100n },
+      { token: erc20, to: feeRecipient, amountOrTokenId: 3n },
+      { token: erc20, to: zeroAddress, amountOrTokenId: 2n },
+    ];
+    const options = { rpcUrl: chain.url, chainId: 11155111, privateKey, transfers, parentBinding, nonce: 7 };
+    // a wallet with no code yet: the transaction carries the authorization that delegates it to the batch contract
+    const first = await signBatch({ ...options, delegate: true });
+    assert.deepEqual(chain.sent, []);
+    assert.equal(first.hash, keccak256(first.raw));
+    const parsed = parseTransaction(first.raw);
+    assert.equal(parsed.type, 'eip7702');
+    assert.equal(parsed.to.toLowerCase(), wallet.toLowerCase());
+    assert.equal(parsed.nonce, 7);
+    assert.equal(parsed.chainId, 11155111);
+    assert.equal(parsed.authorizationList.length, 1);
+    assert.equal(parsed.authorizationList[0].address.toLowerCase(), batchImplementation.toLowerCase());
+    // the sender's nonce is counted up before the authorization is read, so it names the one after the transaction's
+    assert.equal(parsed.authorizationList[0].nonce, 8);
+    assert.equal(parsed.authorizationList[0].chainId, 11155111);
+    // executeBatch, with the binding at the very end of the outer input and nowhere inside it
+    const data = parsed.data.toLowerCase();
+    assert.ok(data.startsWith('0x34fcd5be'));
+    assert.ok(data.endsWith(parentBinding.slice(2)));
+    assert.equal(data.split(parentBinding.slice(2)).length, 2);
+    // the tip's transfer comes first, then the fee, then the burn of the fee to the zero address
+    const tipCall = data.indexOf(`a9059cbb${recipient.slice(2).padStart(64, '0')}`);
+    const feeCall = data.indexOf(`a9059cbb${feeRecipient.slice(2).padStart(64, '0')}`);
+    const burnCall = data.indexOf(`42966c68${(2).toString(16).padStart(64, '0')}`);
+    assert.ok(tipCall > 0 && tipCall < feeCall && feeCall < burnCall);
+    // a wallet that is delegated already sends an ordinary transaction to itself
+    const later = parseTransaction((await signBatch({ ...options, delegate: false })).raw);
+    assert.equal(later.type, 'eip1559');
+    assert.equal(later.authorizationList, undefined);
+    assert.equal(later.data.toLowerCase(), data);
+    // coin moved by an inner call is no tip and no fee under tipping/v1
+    await assert.rejects(
+      signBatch({ ...options, delegate: false, transfers: [{ token: { chainId: 11155111, type: 'native' }, to: recipient, amountOrTokenId: 1n }] }),
+      /native coin cannot be part of a batch/,
+    );
+  } finally {
+    await chain.close();
+  }
 });
 
 test('no tip is offered where the community would reject its reply or never show it', () => {

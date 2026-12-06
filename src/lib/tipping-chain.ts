@@ -216,6 +216,124 @@ export const simulateTransfer = async (options: TransferOptions & { privateKey: 
   return { gas, gasPrice: 'gasPrice' in fees ? fees.gasPrice : fees.maxFeePerGas, fees };
 };
 
+// ---------------------------------------------------------------------------------------------
+// a tip and its token fees in one transaction
+// ---------------------------------------------------------------------------------------------
+
+// The contract the in-app wallet delegates its code to (EIP-7702) to send several token transfers as one
+// transaction: Simple7702Account of eth-infinitism, at the same address on every chain it is deployed on.
+// Its executeBatch runs only when the account calls itself, and its fallback is payable, so the wallet
+// still takes a native tip whose data is the parent binding.
+export const batchImplementation: Address = '0xe6Cae83BdE06E4c305530e199D7217f42808555B';
+
+const batchAbi = [
+  {
+    type: 'function',
+    name: 'executeBatch',
+    stateMutability: 'nonpayable',
+    inputs: [
+      {
+        name: 'calls',
+        type: 'tuple[]',
+        components: [
+          { name: 'target', type: 'address' },
+          { name: 'value', type: 'uint256' },
+          { name: 'data', type: 'bytes' },
+        ],
+      },
+    ],
+    outputs: [],
+  },
+] as const;
+
+// the code of an account that has delegated to a contract: 0xef0100 and the contract's address
+const delegationPrefix = '0xef0100';
+
+// Whether the wallet can send a batch on this chain, and whether it still has to delegate to do so:
+// - 'delegated': its code is the batch contract's already;
+// - 'plain': it has no code, and the batch transaction carries the authorization that delegates it;
+// - undefined: the batch contract is not on this chain, or the wallet runs other code, which is left alone.
+export const getBatchSupport = async (rpcUrl: string, chainId: number, owner: string): Promise<'delegated' | 'plain' | undefined> => {
+  await ensureRpcChainId(rpcUrl, chainId);
+  const client = getPublicClient(rpcUrl);
+  const [implementationCode, ownerCode] = await Promise.all([client.getCode({ address: batchImplementation }), client.getCode({ address: owner as Address })]);
+  if (!implementationCode || implementationCode === '0x') {
+    return undefined;
+  }
+  if (!ownerCode || ownerCode === '0x') {
+    return 'plain';
+  }
+  return ownerCode.toLowerCase() === `${delegationPrefix}${batchImplementation.substring(2).toLowerCase()}` ? 'delegated' : undefined;
+};
+
+interface BatchOptions {
+  rpcUrl: string;
+  chainId: number;
+  privateKey: Hex;
+  // the token transfers, in the order they run: the tip's first, as tipping/v1 finds the tip by position
+  transfers: Pick<TransferOptions, 'token' | 'to' | 'amountOrTokenId'>[];
+  parentBinding: Hex;
+  // the wallet has no code yet: the transaction carries the authorization that delegates it
+  delegate: boolean;
+}
+
+// The one transaction of a batch: the wallet calls executeBatch on itself, and the outer input ends with
+// the parent binding, which is where tipping/v1 looks for it. The inner calls carry no suffix.
+const buildBatch = ({ transfers, parentBinding }: BatchOptions, from: Address) => {
+  const calls = transfers.map((transfer) => {
+    if (transfer.token.type === 'native') {
+      // coin moved by an inner call emits no event, and is not a tip or a fee under tipping/v1
+      throw Error('the native coin cannot be part of a batch');
+    }
+    const { to: target, data } = buildTransfer({ ...transfer, rpcUrl: '', parentBinding: '0x' }, from);
+    return { target, value: 0n, data };
+  });
+  return { to: from, data: concatHex([encodeFunctionData({ abi: batchAbi, functionName: 'executeBatch', args: [calls] }), parentBinding]) };
+};
+
+// The authorization that delegates the wallet to the batch contract, for a transaction the wallet sends
+// itself at `nonce`: the sender's nonce is counted up before the authorization is read, so it names the next one.
+const signBatchAuthorization = (options: BatchOptions, nonce: number) =>
+  privateKeyToAccount(options.privateKey).signAuthorization({ contractAddress: batchImplementation, chainId: options.chainId, nonce: nonce + 1 });
+
+// What sending the batch would cost, without sending it. Rejects where the chain has no EIP-7702, the
+// token rejects a transfer, or the batch contract rejects the call: the caller then sends the transfers apart.
+export const simulateBatch = async (options: BatchOptions): Promise<{ gas: bigint; gasPrice: bigint; fees: GasFees }> => {
+  await ensureRpcChainId(options.rpcUrl, options.chainId);
+  const account = privateKeyToAccount(options.privateKey);
+  const client = getPublicClient(options.rpcUrl);
+  const fees = await getFees(client);
+  if ('gasPrice' in fees) {
+    throw Error('this chain has no EIP-1559 fees, which a batch needs');
+  }
+  const authorizationList = options.delegate
+    ? [await signBatchAuthorization(options, await client.getTransactionCount({ address: account.address, blockTag: 'pending' }))]
+    : undefined;
+  const gas = await client.estimateGas({ account, ...buildBatch(options, account.address), ...(authorizationList && { authorizationList }) });
+  return { gas, gasPrice: fees.maxFeePerGas, fees };
+};
+
+// Signs the batch at `nonce`, as signTransfer signs one transfer: nothing is sent, and the hash is known.
+export const signBatch = async (options: BatchOptions & { nonce: number; fees?: GasFees }): Promise<SignedTransfer> => {
+  await ensureRpcChainId(options.rpcUrl, options.chainId);
+  const account = privateKeyToAccount(options.privateKey);
+  const walletClient = createWalletClient({ account, transport: http(options.rpcUrl) });
+  const fees = options.fees ?? (await getFees(getPublicClient(options.rpcUrl)));
+  if ('gasPrice' in fees) {
+    throw Error('this chain has no EIP-1559 fees, which a batch needs');
+  }
+  const transaction = { chain: null, ...buildBatch(options, account.address), nonce: options.nonce, chainId: options.chainId, ...fees };
+  // a wallet that is delegated already sends an ordinary transaction to itself
+  const request = options.delegate
+    ? await walletClient.prepareTransactionRequest({ ...transaction, type: 'eip7702', authorizationList: [await signBatchAuthorization(options, options.nonce)] })
+    : await walletClient.prepareTransactionRequest(transaction);
+  const raw = await walletClient.signTransaction(request);
+  if (parseTransaction(raw).chainId !== options.chainId) {
+    throw Error(`the transaction was not signed for chain id ${options.chainId}. Nothing was sent`);
+  }
+  return { hash: keccak256(raw), raw };
+};
+
 // A transfer signed here and not sent yet. Its hash is known before the RPC has seen it, so it can
 // be saved first: a broadcast whose response is lost then leaves a record of what may be in the
 // mempool, and `raw` can be sent again without signing a second transaction.

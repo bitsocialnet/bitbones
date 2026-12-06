@@ -29,6 +29,10 @@ import '../lib/tipping-comment';
 import type { TipToken, TipTokenType, TippingConfig, TransferWait } from '../lib/tipping';
 import {
   ensureBroadcast,
+  getBatchSupport,
+  signBatch,
+  simulateBatch,
+  batchImplementation,
   ensureRpcChainId,
   getBalance,
   getPendingNonce,
@@ -80,7 +84,10 @@ interface PendingFee {
   amount: string;
   // undefined until it is signed
   txHash?: string;
+  // the signed transaction, where the fee has one of its own
   raw?: string;
+  // it goes in the tip's transaction, as one transfer of a batch, and has no transaction of its own
+  batched?: boolean;
 }
 
 // A tip in progress, from its fees being sent to its reply being accepted. It is saved the moment
@@ -100,6 +107,8 @@ interface PendingTip {
   fees?: PendingFee[];
   // the confirmations the community asked for on this chain when the tip was started
   confirmations?: number;
+  // the tip and its `batched` fees are sent as one transaction, which the in-app wallet sends to itself
+  batch?: boolean;
   // The signed transaction behind the hash, saved before it is broadcast so that a broadcast whose
   // response was lost is sent again instead of signed anew. Records from before have none.
   txRaw?: string;
@@ -258,9 +267,18 @@ const getTransactions = (pendingTip: PendingTip): { what: 'fee' | 'tip'; hash?: 
 
 // the tip without the transactions at these positions of getTransactions, which are signed again on the next try
 const withoutTransactions = (pendingTip: PendingTip, positions: Set<number>): PendingTip => {
-  const fees = (pendingTip.fees ?? []).map(({ txHash, raw, ...fee }, index) => (positions.has(index) ? fee : { ...fee, txHash, raw }));
+  const tipDropped = positions.has(pendingTip.fees?.length ?? 0);
+  // a fee that rides in the tip's transaction goes with it
+  const isDropped = (fee: PendingFee, index: number) => positions.has(index) || (tipDropped && !fee.raw && fee.txHash !== undefined && fee.txHash === pendingTip.txHash);
+  const fees = (pendingTip.fees ?? []).map((fee, index) => {
+    if (!isDropped(fee, index)) {
+      return fee;
+    }
+    const { txHash: _txHash, raw: _raw, ...unsent } = fee;
+    return unsent;
+  });
   const { txHash, txRaw, ...rest } = pendingTip;
-  return { ...rest, ...(pendingTip.fees && { fees }), ...(!positions.has(fees.length) && { txHash, txRaw }) };
+  return { ...rest, ...(pendingTip.fees && { fees }), ...(!tipDropped && { txHash, txRaw }) };
 };
 
 // Where the next transaction of a sender goes: after every transaction the RPC counts as pending, and
@@ -364,7 +382,12 @@ const broadcast = async (rpcUrl: string, address: string, parentCid: string, pen
 // `minConfirmations` is what the community asks for now, where its options are loaded. `gasFees` are the
 // fees the transfers were just simulated with, each fee's and then the tip's: a tip signed right after
 // its simulation is signed with the cap its cost was checked at.
-const settle = async (account: Account | undefined, parentCid: string, minConfirmations?: number, gasFees?: { fees: GasFees[]; tip: GasFees }): Promise<void> => {
+const settle = async (
+  account: Account | undefined,
+  parentCid: string,
+  minConfirmations?: number,
+  gasFees?: { fees: (GasFees | undefined)[]; tip: GasFees },
+): Promise<void> => {
   const { setPendingTip } = useTipStore.getState();
   const storedPendingTip = useTipStore.getState().pendingTips[parentCid];
   if (!storedPendingTip) {
@@ -394,17 +417,45 @@ const settle = async (account: Account | undefined, parentCid: string, minConfir
       // All are signed before any is saved or sent, so a signing failure leaves nothing behind. The
       // nonce is read once and counted up by hand: the RPC's pending count can lag behind a transaction just sent.
       let nonce = await getNextNonce(rpcUrl, address, pendingTip);
+      // The fees that ride in the tip's transaction, when the tip is still to be sent and the wallet can
+      // still send a batch. Otherwise each is sent on its own, as a fee that was never batched is.
+      const batchSupport = pendingTip.batch && sendTip ? await getBatchSupport(rpcUrl, pendingTip.chainId, address).catch(() => undefined) : undefined;
+      const isBatched = (fee: PendingFee, index: number) => Boolean(batchSupport && fee.batched && sendFees[index]);
       const fees: PendingFee[] = [];
       for (const [index, fee] of (pendingTip.fees ?? []).entries()) {
-        const signed = sendFees[index]
-          ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding, nonce: nonce++, fees: gasFees?.fees[index] })
-          : undefined;
+        const signed =
+          sendFees[index] && !isBatched(fee, index)
+            ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding, nonce: nonce++, fees: gasFees?.fees[index] })
+            : undefined;
         fees.push(signed ? { ...fee, txHash: signed.hash, raw: signed.raw } : fee);
       }
       const { token, to, amountOrTokenId } = pendingTip.transfer;
-      const tipSigned = sendTip
-        ? await signTransfer({ rpcUrl, privateKey, token, to, amountOrTokenId: BigInt(amountOrTokenId), parentBinding, nonce, fees: gasFees?.tip })
-        : undefined;
+      const tipTransfer = { token, to, amountOrTokenId: BigInt(amountOrTokenId) };
+      const batchedFees = fees.filter(isBatched);
+      const tipSigned = !sendTip
+        ? undefined
+        : batchSupport && batchedFees.length
+          ? // the tip's transfer first: tipping/v1 tells the tip from a fee in the same transaction by its position
+            await signBatch({
+              rpcUrl,
+              chainId: pendingTip.chainId,
+              privateKey,
+              transfers: [tipTransfer, ...batchedFees.map((fee) => getFeeTransfer(pendingTip, fee))],
+              parentBinding,
+              delegate: batchSupport === 'plain',
+              nonce,
+              fees: gasFees?.tip,
+            })
+          : // fees priced for a batch are not those of a single transfer
+            await signTransfer({ rpcUrl, privateKey, ...tipTransfer, parentBinding, nonce, fees: pendingTip.batch ? undefined : gasFees?.tip });
+      if (tipSigned && batchSupport) {
+        // a batched fee is carried by the tip's transaction, which is the one the claim names for it
+        for (const [index, fee] of fees.entries()) {
+          if (isBatched(fee, index)) {
+            fees[index] = { ...fee, txHash: tipSigned.hash };
+          }
+        }
+      }
       // `mined` belongs to the tip being sent. Left true from an earlier tip on this comment, it would
       // publish this tip's reply at once, before its transaction is mined, and the community would
       // answer "not mined yet".
@@ -624,20 +675,44 @@ const start = async (
   // needed for all of them, with their gas, is checked together below.
   setStatus(parentCid, 'simulating the transactions...');
   const parentBinding = getParentBindingSuffix(parentCid);
-  const simulations = await Promise.all([
-    simulateTransfer({ rpcUrl, privateKey: inAppWallet.privateKey, token, to, amountOrTokenId, parentBinding }),
-    ...fees.map((fee) =>
-      simulateTransfer({ rpcUrl, privateKey: inAppWallet.privateKey, token: fee.asset, to: fee.recipient, amountOrTokenId: fee.amount, parentBinding }),
-    ),
+  const simulateFee = (fee: (typeof fees)[number]) =>
+    simulateTransfer({ rpcUrl, privateKey: inAppWallet.privateKey, token: fee.asset, to: fee.recipient, amountOrTokenId: fee.amount, parentBinding });
+  // A token tip and its token fees can go in one transaction, which the wallet sends to itself: one
+  // signature and one wait in place of up to three. Coin moved inside a batch is not a tip or a fee under
+  // tipping/v1, so a native tip and a native fee always stay direct sends. Where the chain, the wallet or
+  // the token does not take the batch, each transfer is sent on its own, as before.
+  const isTokenFee = (fee: (typeof fees)[number]) => token.type !== 'native' && fee.token !== undefined;
+  const batchSupport = fees.some(isTokenFee) ? await getBatchSupport(rpcUrl, chainId, inAppWallet.address).catch(() => undefined) : undefined;
+  const batchSimulation = batchSupport
+    ? await simulateBatch({
+        rpcUrl,
+        chainId,
+        privateKey: inAppWallet.privateKey,
+        transfers: [{ token, to, amountOrTokenId }, ...fees.filter(isTokenFee).map((fee) => ({ token: fee.asset, to: fee.recipient, amountOrTokenId: fee.amount }))],
+        parentBinding,
+        delegate: batchSupport === 'plain',
+      }).catch(() => undefined)
+    : undefined;
+  const isBatched = (fee: (typeof fees)[number]) => Boolean(batchSimulation) && isTokenFee(fee);
+  const [tipSimulation, ...feeSimulations] = await Promise.all([
+    batchSimulation ?? simulateTransfer({ rpcUrl, privateKey: inAppWallet.privateKey, token, to, amountOrTokenId, parentBinding }),
+    ...fees.map((fee) => (isBatched(fee) ? undefined : simulateFee(fee))),
   ]);
   spend(
     nativeToken,
-    simulations.reduce((gasCost, simulation) => gasCost + simulation.gas * simulation.gasPrice, 0n),
+    [tipSimulation, ...feeSimulations].reduce((gasCost, simulation) => gasCost + (simulation ? simulation.gas * simulation.gasPrice : 0n), 0n),
   );
+  const batchText = !batchSimulation
+    ? ''
+    : `\n\nthe tip and its token ${fees.filter(isTokenFee).length > 1 ? 'fees go' : 'fee goes'} in one transaction${
+        batchSupport === 'plain'
+          ? `. To send it, the in-app wallet becomes a delegated account (EIP-7702) that runs Simple7702Account (${batchImplementation}), and stays one`
+          : ''
+      }`;
   await checkBalances('the transfers and their gas need about');
 
   const confirmed = window.confirm(
-    `send ${tipText} to ${to}${feeTexts.join('')}${feeRecipientLeftOut ? `\n\nnote: ${leftOutText}, so another wallet of theirs is paid` : ''}\n\non chain id ${chainId} (${rpcUrl})\nfrom the in-app wallet ${inAppWallet.address}\n\nthis moves real funds and can't be undone.`,
+    `send ${tipText} to ${to}${feeTexts.join('')}${feeRecipientLeftOut ? `\n\nnote: ${leftOutText}, so another wallet of theirs is paid` : ''}${batchText}\n\non chain id ${chainId} (${rpcUrl})\nfrom the in-app wallet ${inAppWallet.address}\n\nthis moves real funds and can't be undone.`,
   );
   if (!confirmed) {
     return;
@@ -665,15 +740,15 @@ const start = async (
     content: content.trim() || 'tip',
     chainId,
     transfer: { token: { chainId, type: token.type, address: token.address }, to, amountOrTokenId: String(amountOrTokenId) },
-    fees: fees.map((fee) => ({ recipient: fee.recipient, token: fee.token, amount: String(fee.amount) })),
+    fees: fees.map((fee) => ({ recipient: fee.recipient, token: fee.token, amount: String(fee.amount), ...(isBatched(fee) && { batched: true }) })),
     confirmations,
+    ...(batchSimulation && { batch: true }),
   });
   if (!saved) {
     throw Error("the tip could not be saved in this browser's storage, so nothing was sent");
   }
   useTipStore.setState((state) => ({ mined: resetFlags(state.mined), feeFailed: resetFlags(state.feeFailed), accepted: resetFlags(state.accepted) }));
-  const [tipSimulation, ...feeSimulations] = simulations;
-  await settle(account, parentCid, confirmations, { tip: tipSimulation.fees, fees: feeSimulations.map((simulation) => simulation.fees) });
+  await settle(account, parentCid, confirmations, { tip: tipSimulation.fees, fees: feeSimulations.map((simulation) => simulation?.fees) });
 };
 
 // a tip's reply is published once on its own; after a failed publish it is the user's call
