@@ -304,6 +304,10 @@ const buildBatch = ({ transfers, parentBinding }: BatchOptions, from: Address) =
 const signBatchAuthorization = (options: BatchOptions, nonce: number) =>
   privateKeyToAccount(options.privateKey).signAuthorization({ contractAddress: batchImplementation, chainId: options.chainId, nonce: nonce + 1 });
 
+// The gas limit of a first batch: its estimate and a tenth on top, since the transfers signed in front of it
+// change what the batch reads. The cost shown and checked against the balance uses the same limit.
+const withBatchMargin = (estimate: bigint): bigint => (estimate * 11n) / 10n;
+
 // What sending the batch would cost, without sending it. Rejects where the chain has no EIP-7702, the
 // token rejects a transfer, or the batch contract rejects the call: the caller then sends the transfers apart.
 export const simulateBatch = async (options: BatchOptions): Promise<{ gas: bigint; gasPrice: bigint; fees: GasFees }> => {
@@ -317,8 +321,9 @@ export const simulateBatch = async (options: BatchOptions): Promise<{ gas: bigin
   const authorizationList = options.delegate
     ? [await signBatchAuthorization(options, await client.getTransactionCount({ address: account.address, blockTag: 'pending' }))]
     : undefined;
-  const gas = await client.estimateGas({ account, ...buildBatch(options, account.address), ...(authorizationList && { authorizationList }) });
-  return { gas, gasPrice: fees.maxFeePerGas, fees };
+  const estimate = await client.estimateGas({ account, ...buildBatch(options, account.address), ...(authorizationList && { authorizationList }) });
+  // the gas limit signBatch gives a first batch, which is what the node holds the balance against
+  return { gas: options.delegate ? withBatchMargin(estimate) : estimate, gasPrice: fees.maxFeePerGas, fees };
 };
 
 // Signs the batch at `nonce`, as signTransfer signs one transfer: nothing is sent, and the hash is known.
@@ -346,8 +351,7 @@ export const signBatch = async (options: BatchOptions & { nonce: number; fees?: 
   const request = await walletClient.prepareTransactionRequest({
     ...transaction,
     type: 'eip7702',
-    // a tenth on top: the transfers in front of it change what the batch reads
-    gas: (estimate * 11n) / 10n,
+    gas: withBatchMargin(estimate),
     authorizationList: [await signBatchAuthorization(options, options.nonce)],
   });
   return toSignedTransfer(await walletClient.signTransaction(request), options.chainId);
