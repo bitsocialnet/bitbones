@@ -3,11 +3,11 @@ import test from 'node:test';
 import { getSubmitError } from '../../src/components/menu/submit/validate-submit.ts';
 
 test('title-only post is valid, no link or body required', () => {
-  assert.equal(getSubmitError({ title: 'hello', communityAddress: 'example.eth' }), undefined);
+  assert.equal(getSubmitError({ title: 'hello', communityAddress: 'example.bso' }), undefined);
 });
 
 test('missing title is reported first', () => {
-  assert.equal(getSubmitError({ title: '', communityAddress: 'example.eth' }), 'missing title');
+  assert.equal(getSubmitError({ title: '', communityAddress: 'example.bso' }), 'missing title');
   assert.equal(getSubmitError({}), 'missing title');
 });
 
