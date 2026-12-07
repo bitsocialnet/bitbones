@@ -29,6 +29,8 @@ import '../lib/tipping-comment';
 import type { TipToken, TipTokenType, TippingConfig, TransferWait } from '../lib/tipping';
 import {
   ensureBroadcast,
+  sendsOneAtATime,
+  waitUntilMined,
   getBatchSupport,
   signBatch,
   simulateBatch,
@@ -349,15 +351,28 @@ const isSeen = async (rpcUrl: string, hash: string): Promise<boolean> => {
 };
 
 // Makes sure the RPC has every signed transaction of a tip, the fees first so they are the ones in front
-// in the queue. This is also what a resume does for a transaction that was saved but is not known to the RPC.
+// in the queue, or mined first where the wallet sends one at a time. This is also what a resume does for a transaction that was saved but is not known to the RPC.
 const broadcast = async (rpcUrl: string, address: string, parentCid: string, pendingTip: PendingTip): Promise<void> => {
   const transactions = getTransactions(pendingTip);
+  // A delegated wallet, which the first batch makes of the in-app wallet for good, has one transaction in
+  // flight at a time: each is waited for before the next is sent, the last one too, so that the next tip of
+  // this wallet does not find one still in flight. The send lock is held meanwhile, across tabs. A wait
+  // that times out leaves what was signed as it is, and "continue" picks it up.
+  const oneAtATime = await sendsOneAtATime(
+    rpcUrl,
+    address,
+    transactions.flatMap(({ raw }) => raw ?? []),
+  );
   let position = 0;
   try {
     for (; position < transactions.length; position++) {
-      const { hash, raw } = transactions[position];
+      const { hash, raw, what } = transactions[position];
       if (hash && raw) {
         await ensureBroadcast(rpcUrl, { hash: hash as Hash, raw: raw as Hex });
+        if (oneAtATime) {
+          setStatus(parentCid, `waiting for the ${what} to be mined: this wallet is a delegated account and sends one transaction at a time...`);
+          await waitUntilMined(rpcUrl, hash);
+        }
       }
     }
   } catch (error) {
@@ -741,7 +756,7 @@ const start = async (
     ? ''
     : `\n\nthe tip and its token ${fees.filter(isTokenFee).length > 1 ? 'fees go' : 'fee goes'} in one transaction${
         batchSupport === 'plain'
-          ? `. To send it, the in-app wallet becomes a delegated account (EIP-7702) that runs Simple7702Account (${batchImplementation}), and stays one`
+          ? `. To send it, the in-app wallet becomes a delegated account (EIP-7702) that runs Simple7702Account (${batchImplementation}), and stays one. A delegated account sends one transaction at a time, each mined before the next`
           : ''
       }`;
   await checkBalances('the transfers and their gas need about');
