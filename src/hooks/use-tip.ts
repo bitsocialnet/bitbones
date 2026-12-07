@@ -1,4 +1,4 @@
-import { useAccount } from '@bitsocial/bitsocial-react-hooks';
+import { useAccount, useAccountComments } from '@bitsocial/bitsocial-react-hooks';
 import type { Account, ChallengeVerification, Comment, PublishCommentOptions } from '@bitsocial/bitsocial-react-hooks';
 import { useEffect, useMemo, useRef } from 'react';
 import type { Hash, Hex } from 'viem';
@@ -8,6 +8,8 @@ import {
   formatTokenAmount,
   getParentBindingSuffix,
   getOwedFees,
+  getDiscardBlock,
+  getTip,
   getInvalidWalletKey,
   getTokenKey,
   isBurnAddress,
@@ -51,7 +53,11 @@ import { ensureInAppWallet, getInAppWallet } from './use-in-app-wallet';
 import usePublishCommentWithAbandon from './use-publish-comment-with-abandon';
 import { getTippingRpcUrl } from './use-tipping-settings';
 
-const STORAGE_KEY = 'bitbonesPendingTips';
+// Each pending tip is stored under a key of its own, this prefix and the tipped comment's cid: a tab that
+// saves one tip never rewrites another's.
+const STORAGE_PREFIX = 'bitbonesPendingTip:';
+// where every pending tip was kept as one map, before each had its own key
+const LEGACY_STORAGE_KEY = 'bitbonesPendingTips';
 // The transactions whose tip reply was published, kept apart from the pending tips so that marking one
 // does not change the tip a publish is running for. The community's verdict arrives over pubsub, and a
 // page reloaded before it would otherwise publish the same claim again.
@@ -126,21 +132,71 @@ const migratePendingTip = ({ fee, feeTxHash, feeRaw, ...pendingTip }: LegacyPend
     ? { ...pendingTip, fees: [{ recipient: fee.to.toLowerCase(), token: fee.token, amount: fee.amount, txHash: feeTxHash, raw: feeRaw }] }
     : pendingTip;
 
-const readStoredPendingTips = (): Record<string, PendingTip> => {
+// A stored record as a pending tip, or undefined: one saved without a chain id names no chain, and one
+// without its transfer is from before transactions carried the parent binding, so its claim can't be
+// built or its tip sent. The fees are read as a list wherever a tip is shown, and there is no error boundary.
+const parseStoredTip = (stored: LegacyPendingTip | undefined): PendingTip | undefined =>
+  stored && typeof stored === 'object' && typeof stored.chainId === 'number' && stored.transfer && (stored.fees === undefined || Array.isArray(stored.fees))
+    ? migratePendingTip(stored)
+    : undefined;
+
+const readLegacyPendingTips = (): Record<string, LegacyPendingTip> => {
   try {
-    const stored: Record<string, LegacyPendingTip> = JSON.parse(localStorage.getItem(STORAGE_KEY) || '{}');
-    // a record saved without a chain id names no chain, and one without its transfer is from before
-    // transactions carried the parent binding: its claim can't be built or its tip sent
-    return Object.fromEntries(
-      Object.entries(stored && typeof stored === 'object' ? stored : {})
-        // the fees are read as a list wherever a tip is shown, and there is no error boundary
-        .filter(([, pendingTip]) => typeof pendingTip?.chainId === 'number' && pendingTip.transfer && (pendingTip.fees === undefined || Array.isArray(pendingTip.fees)))
-        .map(([parentCid, pendingTip]) => [parentCid, migratePendingTip(pendingTip)]),
-    );
+    const stored: unknown = JSON.parse(localStorage.getItem(LEGACY_STORAGE_KEY) || '{}');
+    return stored && typeof stored === 'object' ? (stored as Record<string, LegacyPendingTip>) : {};
   } catch {
     return {};
   }
 };
+
+const readStoredPendingTips = (): Record<string, PendingTip> => {
+  const pendingTips: Record<string, PendingTip> = {};
+  try {
+    // a record still in the old map counts until it has a key of its own
+    for (const [parentCid, stored] of Object.entries(readLegacyPendingTips())) {
+      const pendingTip = parseStoredTip(stored);
+      if (pendingTip) {
+        pendingTips[parentCid] = pendingTip;
+      }
+    }
+    for (let index = 0; index < localStorage.length; index++) {
+      const key = localStorage.key(index);
+      if (!key?.startsWith(STORAGE_PREFIX)) {
+        continue;
+      }
+      let pendingTip: PendingTip | undefined;
+      try {
+        pendingTip = parseStoredTip(JSON.parse(localStorage.getItem(key) || 'null'));
+      } catch {}
+      if (pendingTip) {
+        pendingTips[key.substring(STORAGE_PREFIX.length)] = pendingTip;
+      }
+    }
+  } catch {}
+  return pendingTips;
+};
+
+// Takes one tip out of the old map, or every tip once each has a key of its own. The map is rewritten as a
+// whole, which is why it was replaced; a failure leaves it as it was, and it is read until it is gone.
+const dropLegacyPendingTip = (parentCid?: string) => {
+  try {
+    const legacy = readLegacyPendingTips();
+    if (parentCid === undefined) {
+      for (const [legacyCid, stored] of Object.entries(legacy)) {
+        if (localStorage.getItem(`${STORAGE_PREFIX}${legacyCid}`) === null && parseStoredTip(stored)) {
+          localStorage.setItem(`${STORAGE_PREFIX}${legacyCid}`, JSON.stringify(migratePendingTip(stored)));
+        }
+      }
+      localStorage.removeItem(LEGACY_STORAGE_KEY);
+    } else if (parentCid in legacy) {
+      delete legacy[parentCid];
+      localStorage.setItem(LEGACY_STORAGE_KEY, JSON.stringify(legacy));
+    }
+  } catch {}
+};
+if (typeof localStorage !== 'undefined') {
+  dropLegacyPendingTip();
+}
 
 interface TipState {
   pendingTips: Record<string, PendingTip | undefined>;
@@ -168,10 +224,12 @@ const useTipStore = create<TipState>((setState, getState) => ({
   accepted: {},
   publishedClaims: readPublishedClaims(),
   setPendingTip: (parentCid, pendingTip) => {
-    // Merged into what is stored now and not written from this tab's map: another tab may have
-    // saved or cleared a tip on another comment since this one loaded, and a recovery record lost
-    // after the money has moved can't be rebuilt.
-    const { pendingTips, saved } = writePendingTip(localStorage, STORAGE_KEY, getState().pendingTips, readStoredPendingTips(), parentCid, pendingTip);
+    // Only this comment's entry is written. What the hook holds afterwards is what is stored now, not this
+    // tab's map: another tab may have saved or cleared a tip on another comment since this one loaded.
+    if (!pendingTip) {
+      dropLegacyPendingTip(parentCid);
+    }
+    const { pendingTips, saved } = writePendingTip(localStorage, STORAGE_PREFIX, getState().pendingTips, readStoredPendingTips(), parentCid, pendingTip);
     if (saved) {
       setState({ pendingTips });
     }
@@ -185,7 +243,8 @@ if (typeof window !== 'undefined') {
     if (event.key === CLAIMS_STORAGE_KEY) {
       useTipStore.setState({ publishedClaims: readPublishedClaims() });
     }
-    if (event.key === STORAGE_KEY) {
+    // a null key is the whole storage being cleared
+    if (event.key === null || event.key === LEGACY_STORAGE_KEY || event.key.startsWith(STORAGE_PREFIX)) {
       useTipStore.setState((state) => getFlowAfterStorageChange(state, readStoredPendingTips()));
     }
   });
@@ -211,6 +270,27 @@ const setClaimPublished = (txHash: string, published: boolean) => {
 
 const getErrorMessage = (error: unknown): string => (error as { shortMessage?: string })?.shortMessage || (error instanceof Error ? error.message : String(error));
 
+// One tab at a time works on the tip of a comment: a step reads the tip's record, sends, and writes it
+// back, and two tabs doing that on one tip would each overwrite what the other signed. The lock is the
+// browser's and is not waited for. A browser without the Web Locks API runs the step unlocked, as before.
+const withTipLock = async (parentCid: string, step: () => Promise<void>): Promise<void> => {
+  if (typeof navigator === 'undefined' || !navigator.locks) {
+    return step();
+  }
+  const ran = await navigator.locks.request(`bitbones-tip:${parentCid}`, { ifAvailable: true }, async (lock) => {
+    if (!lock) {
+      return false;
+    }
+    // what another tab did to this tip before it let go of the lock
+    useTipStore.setState((state) => getFlowAfterStorageChange(state, readStoredPendingTips()));
+    await step();
+    return true;
+  });
+  if (!ran) {
+    throw Error('this tip is being sent or continued in another tab. Wait for it there.');
+  }
+};
+
 // runs one step of a tip at a time per parent comment, and reports how it ended
 const run = async (parentCid: string, step: () => Promise<void>): Promise<void> => {
   if (useTipStore.getState().status[parentCid]) {
@@ -219,7 +299,7 @@ const run = async (parentCid: string, step: () => Promise<void>): Promise<void> 
   setError(parentCid, undefined);
   setStatus(parentCid, 'starting...');
   try {
-    await step();
+    await withTipLock(parentCid, step);
   } catch (error) {
     console.warn(error);
     setError(parentCid, getErrorMessage(error));
@@ -809,7 +889,17 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
   const error = useTipStore((state) => (parentCid ? state.error[parentCid] : undefined));
   const mined = useTipStore((state) => Boolean(parentCid && state.mined[parentCid]));
   const feeFailed = useTipStore((state) => Boolean(parentCid && state.feeFailed[parentCid]));
-  const accepted = useTipStore((state) => Boolean(parentCid && state.accepted[parentCid]));
+  const acceptedHere = useTipStore((state) => Boolean(parentCid && state.accepted[parentCid]));
+  // The account's own replies to the comment. One whose update carries a tip record of this transaction is
+  // this tip's reply, accepted: that is known from the community, whatever this browser's storage kept, so a
+  // record that could not be deleted, and whose published mark could not be written, is not published again.
+  const { accountComments } = useAccountComments(parentCid && pendingTip?.txHash ? { parentCid } : undefined);
+  const recordedTxHash = pendingTip?.txHash?.toLowerCase();
+  const recorded = Boolean(
+    recordedTxHash &&
+    accountComments.some((accountComment: Comment) => getTip({ tip: accountComment.raw?.commentUpdate?.tip ?? accountComment.tip })?.txHash === recordedTxHash),
+  );
+  const accepted = acceptedHere || recorded;
   const publishedClaims = useTipStore((state) => state.publishedClaims);
   const otherAccount = Boolean(pendingTip?.accountId && pendingTip.accountId !== account?.id);
   // what the community asks for now, on the chain of the tip in progress
@@ -825,7 +915,7 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
     // the challenge index comes from the community's current challenges, so a tip resumed after a
     // reload waits for the community to load instead of guessing the key
     // the claim is published by the account that sent the tip
-    if (!pendingTip?.txHash || !mined || !config || (pendingTip.accountId && pendingTip.accountId !== account?.id)) {
+    if (!pendingTip?.txHash || !mined || recorded || !config || (pendingTip.accountId && pendingTip.accountId !== account?.id)) {
       return undefined;
     }
     const { parentCid, txHash } = pendingTip;
@@ -877,7 +967,7 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
         setError(parentCid, getErrorMessage(error));
       },
     };
-  }, [pendingTip, mined, config, account?.id]);
+  }, [pendingTip, mined, recorded, config, account?.id]);
 
   // cancelling a further challenge removes the reply without an error or a verification, and the
   // paid tip would wait for a reply that is never published again
@@ -946,6 +1036,16 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
     },
     discardTip: () => {
       if (parentCid && !otherAccount) {
+        // a tip signed behind this one waits for this one's nonces
+        const getNonces = (tip: PendingTip) => getTransactions(tip).flatMap(({ raw }) => (raw ? [getSignedNonce(raw)] : []));
+        const laterNonces = Object.values(readStoredPendingTips()).flatMap((other) =>
+          other.parentCid !== parentCid && other.accountId === pendingTip?.accountId && other.chainId === pendingTip?.chainId ? getNonces(other) : [],
+        );
+        const discardBlock = pendingTip && !accepted ? getDiscardBlock(getNonces(pendingTip), laterNonces, mined) : undefined;
+        if (discardBlock) {
+          setError(parentCid, discardBlock);
+          return;
+        }
         const forgottenTxHash = pendingTip?.txHash;
         const forgotten = useTipStore.getState().setPendingTip(parentCid, undefined);
         if (forgotten && forgottenTxHash) {

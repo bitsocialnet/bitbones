@@ -1199,31 +1199,48 @@ export const getFlowAfterStorageChange = <T extends TipSendProgress>(flow: Pendi
 
 interface TipStorage {
   setItem: (key: string, value: string) => void;
+  removeItem: (key: string) => void;
 }
 
-// Saves one comment's tip, or clears it with `undefined`, merged into the tips stored now. `pendingTips`
-// is what the hook should hold afterwards and `saved` whether the storage took it.
+// Saves one comment's tip under a key of its own, or clears it with `undefined`. Each tip has its own
+// entry, so two tabs that save tips on two comments never write the same value, and neither can undo
+// the other's. `stored` are the tips stored now, `pendingTips` what the hook should hold afterwards and
+// `saved` whether the storage took it.
 export const writePendingTip = <T>(
   storage: TipStorage,
-  key: string,
+  keyPrefix: string,
   current: Record<string, T | undefined>,
   stored: Record<string, T>,
   parentCid: string,
   pendingTip: T | undefined,
 ): { pendingTips: Record<string, T | undefined>; saved: boolean } => {
-  const merged: Record<string, T | undefined> = { ...stored, [parentCid]: pendingTip };
-  if (!pendingTip) {
-    delete merged[parentCid];
-  }
   try {
-    storage.setItem(key, JSON.stringify(merged));
+    if (pendingTip) {
+      storage.setItem(`${keyPrefix}${parentCid}`, JSON.stringify(pendingTip));
+    } else {
+      storage.removeItem(`${keyPrefix}${parentCid}`);
+    }
   } catch {
     // Memory stays as it was: a tip that could not be saved is not exposed, and one that could not be
     // cleared comes back from storage on reload, so it stays on screen with the reason.
     return { pendingTips: current, saved: false };
   }
+  const merged: Record<string, T | undefined> = { ...stored, [parentCid]: pendingTip };
+  if (!pendingTip) {
+    delete merged[parentCid];
+  }
   return { pendingTips: merged, saved: true };
 };
+
+// Why a tip can't be forgotten yet, or undefined when it can. Transactions of one wallet are mined in the
+// order of their nonces. A tip that was signed and is not mined holds its nonces, and a later tip of the
+// same wallet, signed behind it, can only be mined after it: forgetting the earlier one would leave the
+// later one waiting for a nonce nothing fills. `ownNonces` are the nonces of this tip's signed
+// transactions, `laterNonces` those of the wallet's other saved tips on the same chain.
+export const getDiscardBlock = (ownNonces: number[], laterNonces: number[], mined: boolean): string | undefined =>
+  !mined && ownNonces.length > 0 && laterNonces.some((nonce) => nonce > Math.min(...ownNonces))
+    ? 'another tip was signed after this one and can only be mined once this one is. Continue this tip first, or forget the later tip first.'
+    : undefined;
 
 // The same tip: the same tip transaction and the same fee transactions. A wait for the receipts that
 // started on one tip must not act on another that replaced it in the meantime, such as a fee another

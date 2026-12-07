@@ -184,6 +184,35 @@ const getFees = async (client: PublicClient): Promise<GasFees> => {
   }
 };
 
+const transferTopic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+
+const topicAddress = (topic: Hex | undefined): string => `0x${(topic ?? '').slice(26)}`.toLowerCase();
+
+// What the token's Transfer events say would reach `to`, were the transfer sent now: the largest of them.
+// undefined where it can't be told: the RPC has no eth_simulateV1, the call fails there, or it emits no
+// such event. The receipt is checked after mining either way.
+const getSimulatedDelivery = async (client: PublicClient, from: Address, transaction: { to: Address; data: Hex }, to: string): Promise<bigint | undefined> => {
+  try {
+    const [block] = await client.simulateBlocks({ blocks: [{ calls: [{ account: from, to: transaction.to, data: transaction.data }] }] });
+    const [call] = block.calls;
+    if (call.status !== 'success') {
+      return undefined;
+    }
+    const received = (call.logs ?? []).flatMap((log) =>
+      log.address.toLowerCase() === transaction.to.toLowerCase() &&
+      log.topics[0] === transferTopic &&
+      log.topics.length === 3 &&
+      log.data !== '0x' &&
+      topicAddress(log.topics[2]) === to.toLowerCase()
+        ? [BigInt(log.data)]
+        : [],
+    );
+    return received.length ? received.reduce((largest, amount) => (amount > largest ? amount : largest)) : undefined;
+  } catch {
+    return undefined;
+  }
+};
+
 // What sending would cost, without sending: the gas the transfer needs, and the most the transaction
 // will pay per gas. A receiver with code, or a token contract that rejects trailing calldata, reverts
 // here, before any money has moved. Rejects with the RPC's error then.
@@ -203,6 +232,16 @@ export const simulateTransfer = async (options: TransferOptions & { privateKey: 
       .catch(() => undefined);
     if (owner?.toLowerCase() !== account.address.toLowerCase()) {
       throw Error(`the in-app wallet does not own token #${options.amountOrTokenId} of ${options.token.address}, or the contract is no ERC-721`);
+    }
+  }
+  if (options.token.type === 'erc20' && !isBurn(options.token, options.to)) {
+    // A token that takes a cut on every transfer delivers less than is sent. Such a tip is not the amount
+    // the user chose, and such a fee is below what the community asks, however often it is sent.
+    const delivered = await getSimulatedDelivery(client, account.address, transaction, options.to);
+    if (delivered !== undefined && delivered < options.amountOrTokenId) {
+      throw Error(
+        `the token would deliver ${delivered} base units of the ${options.amountOrTokenId} sent: it takes a cut on transfers, so it can't pay an exact amount. Nothing was sent`,
+      );
     }
   }
   // burn(uint256) returns nothing to read
@@ -433,10 +472,6 @@ export const isTransferDead = async (rpcUrl: string, { hash, raw }: SignedTransf
 // the nonce the next transaction of this address takes, counting those still waiting to be mined
 export const getPendingNonce = (rpcUrl: string, address: string): Promise<number> =>
   getPublicClient(rpcUrl).getTransactionCount({ address: address as Address, blockTag: 'pending' });
-
-const transferTopic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
-
-const topicAddress = (topic: Hex | undefined): string => `0x${(topic ?? '').slice(26)}`.toLowerCase();
 
 interface ExpectedTransfer {
   // the token contract the Transfer event comes from

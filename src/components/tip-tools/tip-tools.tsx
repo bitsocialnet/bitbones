@@ -601,7 +601,10 @@ const TipForm = ({ comment, config, tokens }: TipFormProps) => {
               <span className={styles.dim}>started by another account: switch back to it to continue</span>
             ) : (
               <>
-                {accepted ? null : feeFailed ? (
+                {accepted ? (
+                  // the reply is there with its tip record: publishing again would send a second reply
+                  !error && <span className={styles.dim}>the community accepted the tip reply. Only this record is left to forget.</span>
+                ) : feeFailed ? (
                   <button type='button' onClick={resendFee}>
                     resend fee
                   </button>
