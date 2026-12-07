@@ -1243,14 +1243,17 @@ export const writePendingTip = <T>(
 // order of their nonces. A tip that was signed and is not mined holds its nonces, and a later tip of the
 // same wallet, signed behind it, can only be mined after it: forgetting the earlier one would leave the
 // later one waiting for a nonce nothing fills. `ownNonces` are the nonces of this tip's signed
-// transactions, `laterNonces` those of the wallet's other saved tips on the same chain. `settled` says its
-// transactions were all mined, whether they succeeded or not: a tip that reverted, or whose fee failed, has
-// spent its nonces like one that went through, and nothing waits for them.
-export const getDiscardBlock = (ownNonces: number[], laterNonces: number[], settled: boolean): string | undefined =>
-  // Behind every one of its nonces. A tip that shares a nonce with this one was signed in its place, when this
-  // one's transactions never reached the RPC: only one of the two can be mined, and neither waits for the other.
-  !settled && ownNonces.length > 0 && laterNonces.some((nonce) => nonce > Math.max(...ownNonces))
-    ? 'another tip was signed after this one and can only be mined once this one is. Continue this tip first, or forget the later tip first.'
+// transactions, `otherTips` those of each of the wallet's other saved tips on the same chain. `settled` says
+// its transactions were all mined, whether they succeeded or not: a tip that reverted, or whose fee failed,
+// has spent its nonces like one that went through, and nothing waits for them.
+// A tip that shares a nonce with this one was signed in its place, when this one's transactions never reached
+// the RPC: only one of the two can be mined at that nonce, so it does not wait for this one, however far its
+// other nonces run.
+export const getDiscardBlock = (ownNonces: number[], otherTips: number[][], settled: boolean): string | undefined =>
+  !settled &&
+  ownNonces.length > 0 &&
+  otherTips.some((nonces) => !nonces.some((nonce) => ownNonces.includes(nonce)) && nonces.some((nonce) => nonce > Math.max(...ownNonces)))
+    ? 'another tip of this wallet was signed after this one and can only be mined once this one is. Continue this tip first, or forget the later tip first: it is on another comment you tipped.'
     : undefined;
 
 // The same tip: the same tip transaction and the same fee transactions. A wait for the receipts that

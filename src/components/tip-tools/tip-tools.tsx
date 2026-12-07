@@ -661,7 +661,7 @@ interface TipRecoveryProps {
 // A tip that was started and whose community no longer publishes tipping/v1 options: its reply can't
 // be published, but its transaction hash stays visible and the record can be forgotten.
 const TipRecovery = ({ comment }: TipRecoveryProps) => {
-  const { pendingTip, otherAccount, discardTip } = useTip(comment, undefined);
+  const { pendingTip, error, otherAccount, discardTip } = useTip(comment, undefined);
   if (!pendingTip) {
     return null;
   }
@@ -681,6 +681,8 @@ const TipRecovery = ({ comment }: TipRecoveryProps) => {
           forget
         </button>
       )}
+      {/* why a forget was refused: nothing else in this view would say */}
+      {error && <span className={[styles.line, styles.error].join(' ')}>{error}</span>}
     </div>
   );
 };

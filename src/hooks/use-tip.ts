@@ -1,4 +1,4 @@
-import { useAccount, useAccountComments, useValidateComment } from '@bitsocial/bitsocial-react-hooks';
+import { useAccount, useAccountComments, useComments, useValidateComment } from '@bitsocial/bitsocial-react-hooks';
 import type { Account, ChallengeVerification, Comment, PublishCommentOptions } from '@bitsocial/bitsocial-react-hooks';
 import { useEffect, useMemo } from 'react';
 import type { Hash, Hex } from 'viem';
@@ -243,9 +243,9 @@ const useTipStore = create<TipState>((setState, getState) => ({
   setPendingTip: (parentCid, pendingTip) => {
     // Only this comment's entry is written. What the hook holds afterwards is what is stored now, not this
     // tab's map: another tab may have saved or cleared a tip on another comment since this one loaded.
-    if (!pendingTip) {
-      dropLegacyPendingTip(parentCid);
-    }
+    // Whatever the old map still holds of this tip is older than what is written now, a save as much as a
+    // clear: left there, it would be read in place of the transfers signed since, and they would be paid again.
+    dropLegacyPendingTip(parentCid);
     const { pendingTips, saved } = writePendingTip(localStorage, STORAGE_PREFIX, getState().pendingTips, readStoredPendingTips(), parentCid, pendingTip);
     if (saved) {
       setState({ pendingTips });
@@ -965,18 +965,22 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
   // record that could not be deleted, and whose published mark could not be written, is not published again.
   const { accountComments } = useAccountComments(parentCid && pendingTip?.txHash ? { parentCid } : undefined);
   const recordedTxHash = pendingTip?.txHash?.toLowerCase();
+  // The account's own copy of a reply is kept without its signed records, so the replies are loaded with them.
+  const replyCids = recordedTxHash ? accountComments.flatMap((accountComment: Comment) => (typeof accountComment.cid === 'string' ? [accountComment.cid] : [])) : [];
+  const { comments: loadedReplies } = useComments(replyCids.length ? { commentCids: replyCids } : undefined);
   // The record is read from the community's signed update and from nowhere else, and the reply is validated
   // before it is believed: its cid, the author's signature and the community's signature on the update. An
   // update a peer made up would otherwise hold back the real claim and show the tip as accepted.
   const recordedReply: Comment | undefined = recordedTxHash
-    ? accountComments.find((accountComment: Comment) => {
-        const update = accountComment.raw?.commentUpdate;
+    ? loadedReplies.find((reply: Comment | undefined) => {
+        const update = reply?.raw?.commentUpdate;
         const signedPropertyNames: unknown = update?.signature?.signedPropertyNames;
         return Array.isArray(signedPropertyNames) && signedPropertyNames.includes('tip') && getTip({ tip: update.tip })?.txHash === recordedTxHash;
       })
     : undefined;
-  const { valid: recordedReplyValid } = useValidateComment(recordedReply ? { comment: recordedReply, validateReplies: false } : undefined);
-  const recorded = Boolean(recordedReply && recordedReplyValid);
+  // Only a verdict counts: the hook reports a comment as valid until it has one.
+  const { valid: recordedReplyValid, state: recordedReplyState } = useValidateComment(recordedReply ? { comment: recordedReply, validateReplies: false } : undefined);
+  const recorded = Boolean(recordedReply && recordedReplyValid && recordedReplyState === 'succeeded');
   const accepted = acceptedHere || recorded;
   const publishedClaims = useTipStore((state) => state.publishedClaims);
   const otherAccount = Boolean(pendingTip?.accountId && pendingTip.accountId !== account?.id);
@@ -1125,12 +1129,12 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
           getTransactions(tip).flatMap(({ raw }) =>
             raw ? Array.from({ length: getNonceAfter(raw) - getSignedNonce(raw) }, (_, index) => getSignedNonce(raw) + index) : [],
           );
-        const laterNonces = Object.values(readStoredPendingTips()).flatMap((other) =>
-          other.parentCid !== parentCid && other.accountId === pendingTip?.accountId && other.chainId === pendingTip?.chainId ? getNonces(other) : [],
+        const otherTips = Object.values(readStoredPendingTips()).flatMap((other) =>
+          other.parentCid !== parentCid && other.accountId === pendingTip?.accountId && other.chainId === pendingTip?.chainId ? [getNonces(other)] : [],
         );
         // mined, whether it went through or not: a reverted tip and a failed fee have spent their nonces too
         const settled = minedOnce || feeFailed || Boolean(useTipStore.getState().tipFailed[parentCid]);
-        const discardBlock = pendingTip && !accepted ? getDiscardBlock(getNonces(pendingTip), laterNonces, settled) : undefined;
+        const discardBlock = pendingTip && !accepted ? getDiscardBlock(getNonces(pendingTip), otherTips, settled) : undefined;
         if (discardBlock) {
           setError(parentCid, discardBlock);
           return;

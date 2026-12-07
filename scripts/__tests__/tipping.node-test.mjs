@@ -1918,20 +1918,23 @@ test('each pending tip is stored under its own key, and a record the storage wou
 
 test('a tip is not forgotten while a later tip of the same wallet waits behind its nonces', () => {
   // signed at nonces 4 and 5 and not mined, with another tip signed at 6 and 7
-  assert.match(getDiscardBlock([4, 5], [6, 7], false), /signed after this one/);
-  assert.match(getDiscardBlock([5], [3, 6], false), /signed after this one/);
-  // Two tips signed at the same nonces, the second in place of a first that never reached the RPC: neither
-  // is behind the other, so either can be forgotten
-  assert.equal(getDiscardBlock([5, 6], [5, 6], false), undefined);
-  assert.equal(getDiscardBlock([5, 6], [6], false), undefined);
-  assert.match(getDiscardBlock([5, 6], [6, 7], false), /signed after this one/);
+  assert.match(getDiscardBlock([4, 5], [[6, 7]], false), /signed after this one/);
+  assert.match(getDiscardBlock([5], [[3], [6]], false), /signed after this one/);
+  // A tip that shares a nonce with this one was signed in its place, when this one never reached the RPC.
+  // Only one of the two can be mined there, so it does not wait for this one, however far it runs past it.
+  assert.equal(getDiscardBlock([5, 6], [[5, 6]], false), undefined);
+  assert.equal(getDiscardBlock([5, 6], [[6]], false), undefined);
+  assert.equal(getDiscardBlock([5, 6], [[6, 7]], false), undefined);
+  assert.equal(getDiscardBlock([4], [[4, 5]], false), undefined);
+  // one tip in its place and another behind it: the one behind still waits
+  assert.match(getDiscardBlock([4], [[4, 5], [6]], false), /signed after this one/);
   // Settled: its nonces are used, and nothing waits for them. That is so for a tip that went through and
   // for one that was mined and reverted, or whose fee failed.
-  assert.equal(getDiscardBlock([4, 5], [6, 7], true), undefined);
+  assert.equal(getDiscardBlock([4, 5], [[6, 7]], true), undefined);
   // nothing signed yet, no other tip, or only earlier ones
-  assert.equal(getDiscardBlock([], [6], false), undefined);
+  assert.equal(getDiscardBlock([], [[6]], false), undefined);
   assert.equal(getDiscardBlock([4, 5], [], false), undefined);
-  assert.equal(getDiscardBlock([4, 5], [2, 3], false), undefined);
+  assert.equal(getDiscardBlock([4, 5], [[2, 3]], false), undefined);
 });
 
 test('a token that would deliver less than is sent is refused before anything is sent', async () => {
