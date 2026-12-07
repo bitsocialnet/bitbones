@@ -1,10 +1,10 @@
-// What a tip has to pass before it is shown: the offline wallet-proof check, then a lookup of its
-// transaction on its chain. The outcome of the lookup is kept in localStorage once the transaction is
+// What a tip has to pass before it is shown: the offline wallet check, then a lookup of its
+// transactions, the tip's and each fee's, on its chain. The outcome of the lookup is kept in localStorage once the transaction is
 // final, so a tip costs its RPC calls once. Only type imports are relative here, so the Node suite
 // can load this file with its types stripped.
 import { keccak256, stringToHex } from 'viem';
 import type { Tip, TipCheck } from './tipping';
-import type { OnChainTipCheck, OnChainTipResult } from './tipping-chain';
+import type { OnChainFeeCheck, OnChainTipCheck, OnChainTipResult } from './tipping-chain';
 
 // how deep a transaction has to be before what the chain says about it is kept for good
 export const finalityConfirmations = 12;
@@ -26,10 +26,20 @@ export const getOnChainError = (result: OnChainTipCheck, what: string): string |
     return `the ${what} transaction does not end with the parent binding of the tipped comment`;
   }
   if (!result.matchesTip) {
-    return `the ${what} transaction is not a transfer of this token to this wallet of this amount`;
+    return `the ${what} transaction does not carry the transfer the record names: that token, between those wallets, of exactly that amount`;
   }
   return undefined;
 };
+
+// what the chain said about every transaction of a tip record: the tip's, and the one of each fee
+export interface OnChainFacts {
+  tip: OnChainTipCheck;
+  fees: OnChainFeeCheck[];
+}
+
+// why a tip record is not chain-verified, or undefined when it is: the tip first, then each fee
+export const getOnChainFactsError = ({ tip, fees }: OnChainFacts): string | undefined =>
+  getOnChainError(tip, 'tip') ?? fees.map((fee) => getOnChainError(fee, `fee to ${fee.recipient}`)).find((error) => error !== undefined);
 
 // One result per tip as the community wrote it, on the two comments it connects. The tip's own fields
 // are part of the key: a community can rewrite the tip in a later update, and a result found for one
@@ -38,6 +48,8 @@ export const getTipResultKey = (tip: Tip, replyCid: string, parentCid: string): 
   keccak256(
     stringToHex(
       JSON.stringify([
+        // the rules the result was found under: one kept from before BSIP-24 was found under others
+        'bsip-24',
         tip.chainId,
         tip.txHash.toLowerCase(),
         tip.type,
@@ -46,6 +58,7 @@ export const getTipResultKey = (tip: Tip, replyCid: string, parentCid: string): 
         tip.to.toLowerCase(),
         tip.amount?.toString() ?? '',
         tip.tokenId ?? '',
+        tip.fees.map((fee) => [fee.recipient.toLowerCase(), fee.txHash.toLowerCase(), fee.amount.toString(), fee.token?.toLowerCase() ?? '']),
         replyCid,
         parentCid,
       ]),
@@ -54,7 +67,7 @@ export const getTipResultKey = (tip: Tip, replyCid: string, parentCid: string): 
 
 // true for a tip that passed; for one that failed, what the chain said, so the reason can be shown
 // again without asking the chain
-export type StoredTipResult = true | OnChainTipCheck;
+export type StoredTipResult = true | OnChainFacts;
 
 export interface StorageLike {
   getItem(key: string): string | null;
@@ -80,6 +93,14 @@ const pickOnChainFacts = (result: OnChainTipCheck): OnChainTipCheck => ({
   matchesTip: result.matchesTip,
 });
 
+const pickFacts = ({ tip, fees }: OnChainFacts): OnChainFacts => ({
+  tip: pickOnChainFacts(tip),
+  fees: fees.map((fee) => ({ ...pickOnChainFacts(fee), recipient: fee.recipient })),
+});
+
+const hasOnChainFacts = (value: unknown): value is OnChainTipCheck =>
+  Boolean(value) && typeof value === 'object' && onChainFacts.every((fact) => typeof (value as Record<string, unknown>)[fact] === 'boolean');
+
 const parseStoredResult = (value: unknown): StoredTipResult | undefined => {
   if (value === true) {
     return true;
@@ -87,8 +108,15 @@ const parseStoredResult = (value: unknown): StoredTipResult | undefined => {
   if (!value || typeof value !== 'object') {
     return undefined;
   }
-  const facts = value as Record<string, unknown>;
-  return onChainFacts.every((fact) => typeof facts[fact] === 'boolean') ? pickOnChainFacts(facts as unknown as OnChainTipCheck) : undefined;
+  const { tip, fees } = value as { tip?: unknown; fees?: unknown };
+  if (
+    !hasOnChainFacts(tip) ||
+    !Array.isArray(fees) ||
+    !fees.every((fee): fee is OnChainFeeCheck => hasOnChainFacts(fee) && typeof (fee as { recipient?: unknown }).recipient === 'string')
+  ) {
+    return undefined;
+  }
+  return pickFacts({ tip, fees });
 };
 
 // the last text read from storage and what it parsed to: a thread can verify many tips in a row
@@ -132,7 +160,7 @@ export const writeStoredTipResult = (key: string, result: StoredTipResult | unde
     }
     delete results[key];
   } else {
-    results[key] = result === true ? true : pickOnChainFacts(result);
+    results[key] = result === true ? true : pickFacts(result);
   }
   try {
     storage.setItem(verifiedTipsStorageKey, JSON.stringify(results));
@@ -140,17 +168,18 @@ export const writeStoredTipResult = (key: string, result: StoredTipResult | unde
 };
 
 // What of a lookup is kept for good, or undefined when it has to be asked again. A transaction that is
-// deep enough does not change, so neither does what it says: that it is the tip, or that it reverted,
-// was sent by someone else, lacks the binding or moves something else. A transaction that is missing or
-// still shallow can yet change, and a lookup that could not be made says nothing.
-export const getResultToStore = (result: OnChainTipCheck, confirmations: number | undefined): StoredTipResult | undefined => {
-  if (!result.mined || confirmations === undefined || confirmations < finalityConfirmations) {
+// deep enough does not change, so neither does what it says: that the record is paid as written, or that
+// a transaction of it reverted, was sent by someone else, lacks the binding or moves something else. A
+// transaction that is missing or still shallow can yet change, and a lookup that could not be made says
+// nothing. `confirmations` is the depth of the shallowest transaction of the record.
+export const getResultToStore = (facts: OnChainFacts, confirmations: number | undefined): StoredTipResult | undefined => {
+  if (!facts.tip.mined || facts.fees.some((fee) => !fee.mined) || confirmations === undefined || confirmations < finalityConfirmations) {
     return undefined;
   }
-  return getOnChainError(result, 'tip') ? pickOnChainFacts(result) : true;
+  return getOnChainFactsError(facts) ? pickFacts(facts) : true;
 };
 
-type OfflineFacts = Pick<TipCheck, 'isReplyToParent' | 'senderProven' | 'receiverProven'>;
+type OfflineFacts = Pick<TipCheck, 'isReplyToParent' | 'differentAuthors' | 'senderProven' | 'receiverProven'>;
 
 export interface TipVerificationFailure {
   status: 'failed';
@@ -159,8 +188,8 @@ export interface TipVerificationFailure {
   // one line, for the row
   error: string;
   offline: OfflineFacts;
-  // what the chain said about the tip's transaction, when it was asked
-  onChain?: OnChainTipCheck;
+  // what the chain said about the record's transactions, when it was asked
+  onChain?: OnChainFacts;
   // the RPC's own error, when the chain could not be asked. The RPC url is cut out of it.
   rpcError?: string;
   // the failure is the stored one, and is not asked again until rechecked
@@ -170,15 +199,16 @@ export interface TipVerificationFailure {
 export type TipVerification =
   | { status: 'verified'; tip: Tip; resultKey: string }
   | { status: 'no-rpc'; tip: Tip; resultKey: string }
-  // the tip verifies, and so does an earlier reply that claims the same transaction
-  | { status: 'repeated'; tip: Tip; resultKey: string }
+  // the tip verifies, and so does another reply's tip that names one of its transactions: neither counts
+  | { status: 'shared'; tip: Tip; resultKey: string }
   | TipVerificationFailure;
 
-// One payment is one tip: a verified tip is a repeat once an earlier reply that claims the same
-// transaction verifies too. An earlier claim that does not verify takes nothing from this one.
-export const rankTipVerification = (verification: TipVerification | undefined, earlierClaims: (TipVerification | undefined)[]): TipVerification | undefined =>
-  verification?.status === 'verified' && earlierClaims.some((earlier) => earlier?.status === 'verified')
-    ? { status: 'repeated', tip: verification.tip, resultKey: verification.resultKey }
+// One payment backs one tip: a verified tip stops being one once another loaded reply's tip names one of
+// its transactions and verifies too. Every such record fails, as nothing says which of them the payment
+// was for. A record that names the transaction and does not verify takes nothing from this one.
+export const rankTipVerification = (verification: TipVerification | undefined, sharedClaims: (TipVerification | undefined)[]): TipVerification | undefined =>
+  verification?.status === 'verified' && sharedClaims.some((other) => other?.status === 'verified')
+    ? { status: 'shared', tip: verification.tip, resultKey: verification.resultKey }
     : verification;
 
 export interface CheckedTip {
@@ -194,8 +224,9 @@ export interface CheckedTip {
 // RPC urls often carry an API key, and an error is shown and copied
 const withoutRpcUrl = (message: string, rpcUrl: string): string => message.split(rpcUrl).join('[rpc url]');
 
-// Decides whether a tip is shown. The fee a community asks is not part of it: it is between the tipper
-// and the community, and the tip reached its receiver either way. Never rejects.
+// Decides whether a tip is shown as verified: wallet-checked, and then chain-verified, which covers the
+// tip's transaction and the one of every fee the record names. What the community asks for now, its
+// token list and fees, is not part of it: those can change after a tip was accepted. Never rejects.
 export const verifyCheckedTip = async (
   { check, offlineError, replyCid, parentCid, rpcUrl }: CheckedTip,
   checkOnChain: (rpcUrl: string, tip: Tip) => Promise<OnChainTipResult>,
@@ -203,7 +234,12 @@ export const verifyCheckedTip = async (
 ): Promise<TipVerification> => {
   const { tip } = check;
   const resultKey = getTipResultKey(tip, replyCid, parentCid);
-  const offline: OfflineFacts = { isReplyToParent: check.isReplyToParent, senderProven: check.senderProven, receiverProven: check.receiverProven };
+  const offline: OfflineFacts = {
+    isReplyToParent: check.isReplyToParent,
+    differentAuthors: check.differentAuthors,
+    senderProven: check.senderProven,
+    receiverProven: check.receiverProven,
+  };
   const failed = (failure: Pick<TipVerificationFailure, 'error' | 'onChain' | 'rpcError' | 'stored'>): TipVerificationFailure => ({
     status: 'failed',
     tip,
@@ -220,26 +256,24 @@ export const verifyCheckedTip = async (
     return { status: 'verified', tip, resultKey };
   }
   if (stored) {
-    return failed({ error: getOnChainError(stored, 'tip') ?? 'the tip transaction failed its check', onChain: stored, stored: true });
+    return failed({ error: getOnChainFactsError(stored) ?? 'the tip transaction failed its check', onChain: stored, stored: true });
   }
   if (!rpcUrl) {
     return { status: 'no-rpc', tip, resultKey };
   }
   let result: OnChainTipResult;
   try {
-    // the fee is left out of the lookup too: a fee transaction that can't be read must not fail the tip
-    const { fee: _fee, ...tipWithoutFee } = tip;
-    result = await checkOnChain(rpcUrl, tipWithoutFee);
+    result = await checkOnChain(rpcUrl, tip);
   } catch (error) {
     const rpcError = withoutRpcUrl(error instanceof Error ? error.message : String(error), rpcUrl);
     return failed({ error: `could not check the chain: ${rpcError.split('\n')[0]}`, rpcError, stored: false });
   }
-  const onChain = pickOnChainFacts(result.tip);
+  const onChain = pickFacts(result);
   const toStore = getResultToStore(onChain, result.confirmations);
   if (toStore) {
     writeStoredTipResult(resultKey, toStore, storage);
   }
-  const error = getOnChainError(onChain, 'tip');
+  const error = getOnChainFactsError(onChain);
   return error ? failed({ error, onChain, stored: toStore !== undefined }) : { status: 'verified', tip, resultKey };
 };
 
@@ -266,8 +300,9 @@ export const getTipErrorReport = ({ error, tip, offline, onChain, rpcError, stor
         to: tip.to,
         amount: tip.amount?.toString(),
         tokenId: tip.tokenId,
+        fees: tip.fees.map((fee) => ({ recipient: fee.recipient, txHash: fee.txHash, amount: fee.amount.toString(), token: fee.token })),
       },
-      checks: { ...offline, ...onChain },
+      checks: { ...offline, ...onChain?.tip, fees: onChain?.fees },
       rpcError,
       storedResult: stored,
     },

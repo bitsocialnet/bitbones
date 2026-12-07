@@ -115,12 +115,12 @@ const Reply = ({ reply, updatedReply, tippingConfig, tipRivals }: ReplyProps) =>
           {state && <span className={styles.label}>{state}</span>}
           {publishingStateString && <span className={styles.dim}>{publishingStateString}</span>}
           {/* the tip this reply carries, and what its own replies tipped it */}
-          <TipLine config={tippingConfig} comment={reply} updatedComment={updatedReply} rivals={tipRivals} />
-          <TipTotals config={tippingConfig} comment={reply} replies={replies} updatedReplies={updatedReplies} />
+          <TipLine comment={reply} updatedComment={updatedReply} rivals={tipRivals} />
+          <TipTotals comment={reply} replies={replies} updatedReplies={updatedReplies} />
           <ReplyTools reply={reply}>
             <span className={styles.linkButton}>reply</span>
           </ReplyTools>
-          <TipTools comment={reply} config={tippingConfig} />
+          <TipTools comment={reply} updatedComment={updatedReply} config={tippingConfig} />
           <button type='button' className={[styles.linkButton, styles.inspect].join(' ')} onClick={inspect}>
             inspect
           </button>
@@ -305,7 +305,7 @@ function Post() {
             <PostReplyTools reply={post}>
               <span className={styles.linkButton}>reply</span>
             </PostReplyTools>
-            <TipTotals config={tippingConfig} comment={post} replies={replies} updatedReplies={updatedReplies} />
+            <TipTotals comment={post} replies={replies} updatedReplies={updatedReplies} />
             <TipTools comment={post} config={tippingConfig} />
           </div>
           {loadError ? (

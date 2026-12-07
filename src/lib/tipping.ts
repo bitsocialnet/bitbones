@@ -1,6 +1,6 @@
 // Pure logic for the tipping/v1 contract and the author wallet proof. No React, no network, and no
 // relative imports, so scripts/__tests__/tipping.node-test.mjs can import this file directly.
-import { concatHex, formatUnits, isAddress, isHash, keccak256, parseUnits, stringToHex } from 'viem';
+import { concatHex, formatUnits, isAddress, keccak256, parseUnits, stringToHex } from 'viem';
 import type { Address, Hash, Hex } from 'viem';
 import type { Community } from '@bitsocial/bitsocial-react-hooks';
 import { AUTHOR_WALLET_PROOF_CLOCK_ALLOWANCE_SECONDS, getWalletMessageToSign, verifyAuthorWallet } from '@bitsocial/bitsocial-react-hooks/author-wallet-proof';
@@ -155,17 +155,42 @@ export const getParentBindingSuffix = (parentCid: string): Hex =>
 export const hasParentBinding = (input: string, parentCid: string): boolean => input.toLowerCase().endsWith(getParentBindingSuffix(parentCid).substring(2));
 
 // ---------------------------------------------------------------------------------------------
+// addresses
+// ---------------------------------------------------------------------------------------------
+
+const addressPattern = /^0x[0-9a-fA-F]{40}$/;
+
+// An address written in an object of the contract (the token list, the claim, the tip record), in
+// lowercase, or undefined when it is not one: all lowercase is valid, and one with letters in both
+// cases must carry its EIP-55 checksum. Never a name. Addresses are compared without regard to
+// letter case, so everything read here is brought to lowercase once.
+export const parseContractAddress = (value: unknown): Address | undefined =>
+  typeof value === 'string' && addressPattern.test(value) && isAddress(value) ? (value.toLowerCase() as Address) : undefined;
+
+export const zeroAddress = '0x0000000000000000000000000000000000000000';
+
+// The two addresses a payment to which cannot be recovered. A fee is described as burned only when
+// its recipient is one of them: nothing else in a record shows who controls an address.
+const burnAddresses: readonly string[] = [zeroAddress, '0x000000000000000000000000000000000000dead'];
+export const isBurnAddress = (address: string): boolean => burnAddresses.includes(address.toLowerCase());
+
+// ---------------------------------------------------------------------------------------------
 // tipping/v1 public options
 // ---------------------------------------------------------------------------------------------
 
 export const tokensOptionName = 'tipping/v1/tokens';
-export const feeRecipientOptionName = 'tipping/v1/feeRecipient';
+export const minConfirmationsOptionName = 'tipping/v1/minConfirmations';
+
+// a list is at most this long, and an entry, a claim and a record name at most this many fees
+const maxTokens = 64;
+const maxFees = 2;
 
 export type TipTokenType = 'native' | 'erc20' | 'erc721';
 
-// a percentage of the tip, or a flat amount. token is set only for an erc721 entry, whose fee is
-// paid in that ERC-20; a fungible entry's fee is always paid in the entry's own token.
-export type TipFee = { percent: string } | { amount: bigint; token?: Address };
+// What one recipient is owed on every tip in a token: a percentage of the tip, or a flat amount. `token`
+// is set only on an erc721 entry, whose flat fee is then paid in that ERC-20, and in the chain's coin
+// without it. A fungible entry's fee is always paid in the entry's own token.
+export type TipFee = { recipient: Address } & ({ percent: string } | { amount: bigint; token?: Address });
 
 // A chain is identified by its numeric chain id and nothing else. Tickers are free-form labels that
 // two implementations can map to different networks; a chain id is what an RPC reports and what a
@@ -175,62 +200,103 @@ const isChainId = (value: unknown): value is number => typeof value === 'number'
 export interface TipToken {
   chainId: number;
   type: TipTokenType;
-  // the token contract; undefined for native
+  // the token contract, in lowercase; undefined for native
   address?: Address;
   minAmount?: bigint;
-  fee?: TipFee;
+  // every fee a tip in this token owes, each to its own recipient: none, one or two
+  fees: TipFee[];
 }
 
 export interface TippingConfig {
   tokens: TipToken[];
-  // without it no fee is due, whatever the tokens say
-  feeRecipient?: Address;
   // the position of the tipping challenge in community.challenges: the key its pre-answer goes under
   challengeIndex: number;
+  // the confirmations a claimed transaction needs, by chain id. A chain id that is not named needs 1.
+  minConfirmations: Record<number, number>;
   // the loaded community, whose signature the comments of its tips are validated against
   community?: Community;
 }
+
+const isPlainObject = (value: unknown): value is Record<string, unknown> => typeof value === 'object' && value !== null && !Array.isArray(value);
+
+const hasOnlyKeys = (value: Record<string, unknown>, keys: readonly string[]): boolean => Object.keys(value).every((key) => keys.includes(key));
 
 const parseBaseUnits = (value: unknown): bigint | undefined => (typeof value === 'string' && /^\d+$/.test(value) ? BigInt(value) : undefined);
 
 // at most 4 decimal places, greater than 0 and at most 100, as the contract says
 const percentPattern = /^\d+(\.\d{1,4})?$/;
-const isPercent = (percent: string): boolean => percentPattern.test(percent) && Number(percent) > 0 && Number(percent) <= 100;
 
-const parseFee = (fee: unknown, type: TipTokenType): TipFee | undefined | 'invalid' => {
-  if (fee === undefined) {
+// a percentage as a count of ten-thousandths of a percent: '2.5' is 25000n
+const getPercentCount = (percent: string): bigint => {
+  const [whole, fraction = ''] = percent.split('.');
+  return BigInt(whole) * 10_000n + BigInt(fraction.padEnd(4, '0'));
+};
+
+const isPercent = (percent: unknown): percent is string =>
+  typeof percent === 'string' && percentPattern.test(percent) && getPercentCount(percent) > 0n && getPercentCount(percent) <= 1_000_000n;
+
+// one member of an entry's `fees`: exactly `percent`, exactly `amount`, or `amount` and `token` on an NFT
+const parseFee = (recipient: Address, fee: unknown, type: TipTokenType): TipFee | undefined => {
+  if (!isPlainObject(fee) || !hasOnlyKeys(fee, ['percent', 'amount', 'token'])) {
     return undefined;
   }
-  if (!fee || typeof fee !== 'object') {
-    return 'invalid';
-  }
-  const { percent, amount, token } = fee as { percent?: unknown; amount?: unknown; token?: unknown };
-  // one fee kind per token, so the required amount is unambiguous
+  const { percent, amount, token } = fee;
+  // one fee kind per recipient, so the amount owed is unambiguous
   if ((percent === undefined) === (amount === undefined)) {
-    return 'invalid';
+    return undefined;
   }
   if (percent !== undefined) {
-    // an NFT can't be split
-    if (type === 'erc721' || token !== undefined || typeof percent !== 'string' || !isPercent(percent)) {
-      return 'invalid';
-    }
-    return { percent };
+    // an NFT can't be split, and a percentage is paid in the tipped token
+    return type !== 'erc721' && token === undefined && isPercent(percent) ? { recipient, percent } : undefined;
   }
   const flat = parseBaseUnits(amount);
-  if (flat === undefined) {
-    return 'invalid';
+  if (flat === undefined || flat <= 0n) {
+    return undefined;
   }
-  if (type === 'erc721') {
-    return typeof token === 'string' && isAddress(token) ? { amount: flat, token: token.toLowerCase() as Address } : 'invalid';
+  if (token === undefined) {
+    return { recipient, amount: flat };
   }
-  return token === undefined ? { amount: flat } : 'invalid';
+  const feeToken = type === 'erc721' ? parseContractAddress(token) : undefined;
+  return feeToken ? { recipient, amount: flat, token: feeToken } : undefined;
+};
+
+// An object keyed by address, as [lowercase address, value] pairs in the order written. undefined when
+// a key is not an address, when two keys are the same address in two letter cases, or when it has no
+// member or more than `maxFees`: the token list, the claim and the tip record all key fees this way.
+const parseAddressKeyed = (value: unknown): [Address, unknown][] | undefined => {
+  if (!isPlainObject(value)) {
+    return undefined;
+  }
+  const entries = Object.entries(value);
+  if (!entries.length || entries.length > maxFees) {
+    return undefined;
+  }
+  const parsed: [Address, unknown][] = [];
+  for (const [key, member] of entries) {
+    const address = parseContractAddress(key);
+    if (!address || parsed.some(([other]) => other === address)) {
+      return undefined;
+    }
+    parsed.push([address, member]);
+  }
+  return parsed;
+};
+
+const parseFees = (fees: unknown, type: TipTokenType): TipFee[] | undefined => {
+  if (fees === undefined) {
+    return [];
+  }
+  const parsed = parseAddressKeyed(fees)?.map(([recipient, fee]) => parseFee(recipient, fee, type));
+  return parsed?.every((fee) => fee !== undefined) ? parsed : undefined;
 };
 
 const parseToken = (entry: unknown): TipToken | undefined => {
-  if (!entry || typeof entry !== 'object') {
+  // an entry with a member the contract does not list, such as chainTicker or the single `fee` of the
+  // shape before BSIP-24, is not one this client can read
+  if (!isPlainObject(entry) || !hasOnlyKeys(entry, ['chainId', 'type', 'address', 'minAmount', 'fees'])) {
     return undefined;
   }
-  const { chainId, type, address, minAmount, fee } = entry as Record<string, unknown>;
+  const { chainId, type, address, minAmount, fees } = entry;
   // a positive integer JSON number: an entry without one names no chain, and can't be tipped
   if (!isChainId(chainId)) {
     return undefined;
@@ -238,114 +304,147 @@ const parseToken = (entry: unknown): TipToken | undefined => {
   if (type !== 'native' && type !== 'erc20' && type !== 'erc721') {
     return undefined;
   }
-  if (type === 'native' ? address !== undefined : typeof address !== 'string' || !isAddress(address)) {
+  const tokenAddress = parseContractAddress(address);
+  if (type === 'native' ? address !== undefined : !tokenAddress) {
     return undefined;
   }
-  // lower case, so a mixed-case address with a wrong checksum is still one the chain calls accept
-  const tokenAddress = typeof address === 'string' ? (address.toLowerCase() as Address) : undefined;
   const parsedMinAmount = minAmount === undefined ? undefined : parseBaseUnits(minAmount);
   // an NFT tip has no amount to compare
   if (minAmount !== undefined && (parsedMinAmount === undefined || type === 'erc721')) {
     return undefined;
   }
-  const parsedFee = parseFee(fee, type);
-  if (parsedFee === 'invalid') {
+  const parsedFees = parseFees(fees, type);
+  if (!parsedFees) {
     return undefined;
   }
-  return { chainId, type, address: tokenAddress, minAmount: parsedMinAmount, fee: parsedFee };
+  return { chainId, type, address: tokenAddress, minAmount: parsedMinAmount, fees: parsedFees };
+};
+
+// The token list of tipping/v1/tokens, or undefined when the text is not a valid one. One entry that
+// can't be read, or one token listed twice, makes the whole list invalid: the community applies the
+// list as a whole, so a client that tipped the entries it could read would be guessing at the rest.
+export const parseTipTokens = (text: unknown): TipToken[] | undefined => {
+  if (typeof text !== 'string') {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!Array.isArray(parsed) || parsed.length > maxTokens) {
+    return undefined;
+  }
+  const tokens: TipToken[] = [];
+  for (const entry of parsed) {
+    const token = parseToken(entry);
+    // a token appears once: one chain's coin, or one contract on a chain, whatever type an entry gives it
+    const isSameToken = (other: TipToken) =>
+      other.chainId === token?.chainId && other.address === token.address && (token.address !== undefined || other.type === 'native');
+    if (!token || tokens.some(isSameToken)) {
+      return undefined;
+    }
+    tokens.push(token);
+  }
+  return tokens;
+};
+
+// The confirmations of tipping/v1/minConfirmations by chain id, or undefined when the option is present
+// and not valid: the community then accepts no tips. Every key is a chain id of the token list, written
+// as a decimal string, and every value a positive integer.
+export const parseMinConfirmations = (text: unknown, tokens: TipToken[]): Record<number, number> | undefined => {
+  if (text === undefined) {
+    return {};
+  }
+  if (typeof text !== 'string') {
+    return undefined;
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return undefined;
+  }
+  if (!isPlainObject(parsed)) {
+    return undefined;
+  }
+  const minConfirmations: Record<number, number> = {};
+  for (const [key, value] of Object.entries(parsed)) {
+    const chainId = Number(key);
+    if (!/^[1-9]\d*$/.test(key) || !tokens.some((token) => token.chainId === chainId) || typeof value !== 'number' || !Number.isSafeInteger(value) || value < 1) {
+      return undefined;
+    }
+    minConfirmations[chainId] = value;
+  }
+  return minConfirmations;
 };
 
 interface CommunityLike {
   challenges?: unknown;
 }
 
-// A community supports tipping when one of its challenges publishes a tipping/v1/tokens list this
-// client can read. The record does not say which challenge package produced the options, and this
-// never asks. Anything unreadable means no tipping, never a throw: a malformed option must cost the
-// tip button, not the community view. An entry this client cannot read is dropped on its own,
-// because a token whose fee or minimum is unknown cannot be tipped safely.
+// A community accepts tips when its tipping challenge publishes a tipping/v1/tokens list this client
+// can read. The tipping challenge is the first challenge that has the key, whatever its value: the
+// record does not say which package produced the options, and this never asks. Anything unreadable
+// means no tipping, never a throw: a malformed option must cost the tip button, not the community
+// view. A later challenge is never read in its place.
+// Undefined as well when the challenge has `exclude` items. A challenge does not run for an author
+// its exclude matches, so that author's tip would be paid and never recorded.
 export const getTippingConfig = (community: CommunityLike | undefined): TippingConfig | undefined => {
   const challenges = community?.challenges;
   if (!Array.isArray(challenges)) {
     return undefined;
   }
-  for (const [challengeIndex, challenge] of challenges.entries()) {
-    const publicOptions: unknown = challenge?.publicOptions;
-    if (!publicOptions || typeof publicOptions !== 'object') {
-      continue;
-    }
-    const tokensOption = (publicOptions as Record<string, unknown>)[tokensOptionName];
-    if (typeof tokensOption !== 'string') {
-      continue;
-    }
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(tokensOption);
-    } catch {
-      continue;
-    }
-    if (!Array.isArray(parsed)) {
-      continue;
-    }
-    const parsedTokens = parsed.flatMap((entry) => parseToken(entry) ?? []);
-    // two entries for one token would be two different fees for the same option, and tipping/v1 allows one
-    const keyCounts = new Map<string, number>();
-    for (const token of parsedTokens) {
-      keyCounts.set(getTokenKey(token), (keyCounts.get(getTokenKey(token)) ?? 0) + 1);
-    }
-    const tokens = parsedTokens.filter((token) => keyCounts.get(getTokenKey(token)) === 1);
-    if (!tokens.length) {
-      continue;
-    }
-    const feeRecipientOption = (publicOptions as Record<string, unknown>)[feeRecipientOptionName];
-    const feeRecipient = typeof feeRecipientOption === 'string' && isAddress(feeRecipientOption) ? (feeRecipientOption as Address) : undefined;
-    // tipping/v1 calls a fee without a readable recipient an invalid config. Such a token is dropped,
-    // since a tip without its fee would be sent and then rejected as unpaid, and its tipper would lose it.
-    const payableTokens = feeRecipient ? tokens : tokens.filter((token) => !token.fee);
-    if (!payableTokens.length) {
-      continue;
-    }
-    return { tokens: payableTokens, feeRecipient, challengeIndex };
+  const challengeIndex = challenges.findIndex(
+    (challenge: unknown) => isPlainObject(challenge) && isPlainObject(challenge.publicOptions) && tokensOptionName in challenge.publicOptions,
+  );
+  if (challengeIndex === -1) {
+    return undefined;
   }
-  return undefined;
+  const { publicOptions, exclude } = challenges[challengeIndex] as { publicOptions: Record<string, unknown>; exclude?: unknown };
+  if (exclude !== undefined && (!Array.isArray(exclude) || exclude.length > 0)) {
+    return undefined;
+  }
+  const tokens = parseTipTokens(publicOptions[tokensOptionName]);
+  if (!tokens?.length) {
+    return undefined;
+  }
+  const minConfirmations = parseMinConfirmations(publicOptions[minConfirmationsOptionName], tokens);
+  if (!minConfirmations) {
+    return undefined;
+  }
+  return { tokens, challengeIndex, minConfirmations };
 };
 
 // identifies a token across the config, a tip and the totals
 export const getTokenKey = (token: { chainId: number; type: string; address?: string }): string => `${token.chainId}:${token.type}:${token.address?.toLowerCase() ?? ''}`;
 
 // ---------------------------------------------------------------------------------------------
-// fee
+// fees
 // ---------------------------------------------------------------------------------------------
 
-export interface RequiredFee {
+export interface OwedFee {
+  // the address the fee is paid to, in lowercase
+  recipient: Address;
   // the ERC-20 the fee is paid in; undefined when it is paid in the chain's native coin
   token?: Address;
+  // The least the community accepts. A percentage rounds down, so this can be 0, and a tip for which
+  // a fee comes to 0 is rejected: see getTipAmountError.
   amount: bigint;
 }
 
-// The fee a tip owes, paid on top of the tip: the least the community accepts. A percentage is
-// rounded down, as the contract does, and paying more is allowed.
-export const getRequiredFee = (config: TippingConfig, token: TipToken, amount: bigint): RequiredFee | undefined => {
-  if (!config.feeRecipient || !token.fee) {
-    return undefined;
-  }
-  let feeAmount: bigint;
-  if ('percent' in token.fee) {
-    const [whole, fraction = ''] = token.fee.percent.split('.');
-    const numerator = BigInt(whole + fraction);
-    const denominator = 100n * 10n ** BigInt(fraction.length);
-    feeAmount = (amount * numerator) / denominator;
-  } else {
-    feeAmount = token.fee.amount;
-  }
-  if (feeAmount <= 0n) {
-    return undefined;
-  }
-  if (token.type === 'erc721') {
-    return 'token' in token.fee && token.fee.token ? { token: token.fee.token, amount: feeAmount } : undefined;
-  }
-  return { token: token.address, amount: feeAmount };
-};
+// The fees a tip of `amount` owes under its token entry, one per recipient, each paid on top of the tip
+// and computed from the tip alone, with integers. A tip owes every one of them. `amount` is not read
+// for an NFT, whose fees are flat.
+export const getOwedFees = (token: TipToken, amount: bigint): OwedFee[] =>
+  token.fees.map((fee) => {
+    if ('percent' in fee) {
+      return { recipient: fee.recipient, token: token.address, amount: (amount * getPercentCount(fee.percent)) / 1_000_000n };
+    }
+    // a flat fee on an NFT is paid in the ERC-20 it names, or in the chain's coin when it names none
+    return { recipient: fee.recipient, token: token.type === 'erc721' ? fee.token : token.address, amount: fee.amount };
+  });
 
 // ---------------------------------------------------------------------------------------------
 // amounts
@@ -376,6 +475,10 @@ export const getTipAmountError = (token: TipToken, amount: bigint | undefined): 
   if (token.minAmount !== undefined && amount < token.minAmount) {
     return 'below the minimum tip';
   }
+  // such a tip reaches its recipient and can never be accepted: the community rejects it
+  if (getOwedFees(token, amount).some((fee) => fee.amount <= 0n)) {
+    return 'the tip is too small: one of its fees comes to 0, and the community rejects such a tip';
+  }
   return undefined;
 };
 
@@ -383,24 +486,49 @@ export const getTipAmountError = (token: TipToken, amount: bigint | undefined): 
 // the claim a tipper publishes, and the tip a community writes
 // ---------------------------------------------------------------------------------------------
 
+const txHashPattern = /^0x[0-9a-fA-F]{64}$/;
+
+// a transaction hash in lowercase, which is how hashes are compared, or undefined
+const parseTxHash = (value: unknown): Hash | undefined => (typeof value === 'string' && txHashPattern.test(value) ? (value.toLowerCase() as Hash) : undefined);
+
 export interface TipClaim {
   chainId: number;
   txHash: Hash;
-  // left out when no fee was due, equal to txHash when the fee went in the same transaction
-  feeTxHash?: Hash;
+  // From the recipient of every fee the tip owes to the transaction that carries that fee. Left out when
+  // the tip owes none. A fee whose recipient is not a key is not paid: the community looks nowhere else.
+  feeTxHashes?: Record<Address, Hash>;
 }
 
-export const buildTipClaim = (chainId: number, txHash: string, feeTxHash?: string): TipClaim => {
+// The claim of a tip whose transactions are `txHash` and, for each fee it owes, the one `feeTxHashes`
+// gives for the fee's recipient. Addresses and hashes are written in lowercase.
+export const buildTipClaim = (chainId: number, txHash: string, feeTxHashes: Record<string, string> = {}): TipClaim => {
   if (!isChainId(chainId)) {
     throw Error('tip claim chain id is not a positive integer');
   }
-  if (!isHash(txHash)) {
+  const tipTxHash = parseTxHash(txHash);
+  if (!tipTxHash) {
     throw Error('tip claim tx hash is not a transaction hash');
   }
-  if (feeTxHash !== undefined && !isHash(feeTxHash)) {
-    throw Error('tip claim fee tx hash is not a transaction hash');
+  const fees = Object.entries(feeTxHashes);
+  if (!fees.length) {
+    return { chainId, txHash: tipTxHash };
   }
-  return feeTxHash === undefined ? { chainId, txHash } : { chainId, txHash, feeTxHash };
+  if (fees.length > maxFees) {
+    throw Error(`tip claim names ${fees.length} fee transactions, the most a tip owes is ${maxFees}`);
+  }
+  const claimed: Record<Address, Hash> = {};
+  for (const [key, value] of fees) {
+    const recipient = parseContractAddress(key);
+    const feeTxHash = parseTxHash(value);
+    if (!recipient || recipient in claimed) {
+      throw Error('tip claim fee recipient is not an address, or is named twice');
+    }
+    if (!feeTxHash) {
+      throw Error('tip claim fee tx hash is not a transaction hash');
+    }
+    claimed[recipient] = feeTxHash;
+  }
+  return { chainId, txHash: tipTxHash, feeTxHashes: claimed };
 };
 
 // How the claim rides on the published reply: as the pre-answer of the tipping challenge. pkc-js
@@ -411,9 +539,10 @@ export const getTipClaimPublishOptions = (claim: TipClaim, challengeIndex: numbe
   challengeRequest: { challengeAnswers: { [String(challengeIndex)]: JSON.stringify(claim) } },
 });
 
-// what the tipping challenge writes to commentUpdate.tip once it has verified the claim on chain
+// the tip record: what the tipping challenge writes to commentUpdate.tip once it has accepted a claim
 export interface Tip {
   chainId: number;
+  // in lowercase, as hashes are compared
   txHash: string;
   type: TipTokenType;
   // the token contract; undefined for native
@@ -424,17 +553,19 @@ export interface Tip {
   amount?: bigint;
   // for erc721
   tokenId?: string;
-  // the community's fee, paid by the tipper in its own transaction
-  fee?: TipFeePaid;
+  // every fee the tip owed and paid, each to its own recipient: none, one or two
+  fees: TipFeePaid[];
 }
 
-// the contract, with its version, whose rules a tip was verified under. A tip carrying another one
-// can't be checked by this client.
+// the contract, with its version, whose rules a tip was accepted under. A record that names another
+// one, or none, can't be checked by this client.
 export const tippingContract = 'tipping/v1';
 
 export interface TipFeePaid {
+  // the address the fee was paid to, in lowercase
+  recipient: string;
+  // the transaction that carries it, which can be the tip's own
   txHash: string;
-  to: string;
   amount: bigint;
   // the ERC-20 the fee was paid in; undefined for the chain's coin
   token?: string;
@@ -445,73 +576,67 @@ interface CommentLike {
   parentCid?: unknown;
 }
 
-const parseFeePaid = (fee: unknown): TipFeePaid | undefined => {
-  if (!fee || typeof fee !== 'object') {
+const parseFeePaid = (recipient: Address, fee: unknown): TipFeePaid | undefined => {
+  if (!isPlainObject(fee) || !hasOnlyKeys(fee, ['token', 'amount', 'txHash'])) {
     return undefined;
   }
-  const { txHash, to, amount, token } = fee as Record<string, unknown>;
-  const parsedAmount = parseBaseUnits(amount);
-  if (typeof txHash !== 'string' || typeof to !== 'string' || parsedAmount === undefined || (token !== undefined && typeof token !== 'string')) {
+  const txHash = parseTxHash(fee.txHash);
+  const amount = parseBaseUnits(fee.amount);
+  const token = parseContractAddress(fee.token);
+  if (!txHash || amount === undefined || (fee.token !== undefined && !token)) {
     return undefined;
   }
-  return { txHash, to, amount: parsedAmount, token };
+  return { recipient, txHash, amount, ...(token && { token }) };
 };
 
-// the verified tip on a comment, or undefined when it has none or its shape is not one this client reads
+const tipRecordKeys = ['contract', 'chainId', 'txHash', 'type', 'token', 'from', 'to', 'amount', 'tokenId', 'fees'];
+
+// The tip record on a comment, or undefined when it has none or the record does not have the members
+// and formats of tipping/v1. Such a record is one this client cannot check, so it is not a tip here:
+// one that names another contract or none, that carries the single `fee` of the shape before BSIP-24
+// or any other member, whose addresses are not valid, or one of whose fees went to the address the
+// tip was paid to, which a community never accepts.
 export const getTip = (comment: CommentLike | undefined): Tip | undefined => {
   const tip = comment?.tip;
-  if (!tip || typeof tip !== 'object') {
+  if (!isPlainObject(tip) || !hasOnlyKeys(tip, tipRecordKeys)) {
     return undefined;
   }
-  const { contract, chainId, txHash, type, token, from, to, amount, tokenId, fee } = tip as Record<string, unknown>;
-  // a tip from before the contract field existed is read as the first version
-  if (contract !== undefined && contract !== tippingContract) {
-    return undefined;
-  }
-  if (!isChainId(chainId) || typeof txHash !== 'string' || typeof from !== 'string' || typeof to !== 'string') {
+  const { contract, chainId, type, token, from, to, amount, tokenId, fees } = tip;
+  const txHash = parseTxHash(tip.txHash);
+  const fromAddress = parseContractAddress(from);
+  const toAddress = parseContractAddress(to);
+  if (contract !== tippingContract || !isChainId(chainId) || !txHash || !fromAddress || !toAddress) {
     return undefined;
   }
   if (type !== 'native' && type !== 'erc20' && type !== 'erc721') {
     return undefined;
   }
-  if (type === 'native' ? token !== undefined : typeof token !== 'string') {
+  if (type === 'native' ? token !== undefined : !parseContractAddress(token)) {
     return undefined;
   }
+  let paid: TipFeePaid[] = [];
+  if (fees !== undefined) {
+    const parsed = parseAddressKeyed(fees)?.map(([recipient, fee]) => parseFeePaid(recipient, fee));
+    if (!parsed?.every((fee) => fee !== undefined) || parsed.some((fee) => fee.recipient === toAddress)) {
+      return undefined;
+    }
+    paid = parsed;
+  }
+  // the addresses stay as the community wrote them, and are compared without regard to letter case
   const tipType: TipTokenType = type;
-  const paid = parseFeePaid(fee);
-  if (fee !== undefined && !paid) {
-    return undefined;
-  }
-  const base = { chainId, txHash, type: tipType, token: token as string | undefined, from, to, ...(paid && { fee: paid }) };
+  const base = { chainId, txHash, type: tipType, token: token as string | undefined, from: from as string, to: to as string, fees: paid };
+  // exactly one of amount and tokenId
   if (type === 'erc721') {
-    return typeof tokenId === 'string' ? { ...base, tokenId } : undefined;
+    return typeof tokenId === 'string' && /^\d+$/.test(tokenId) && amount === undefined ? { ...base, tokenId } : undefined;
   }
   const parsedAmount = parseBaseUnits(amount);
-  return parsedAmount === undefined ? undefined : { ...base, amount: parsedAmount };
+  return parsedAmount === undefined || tokenId !== undefined ? undefined : { ...base, amount: parsedAmount };
 };
 
-// What the tipping config says about a tip's fee: that it went to the community's fee recipient, in
-// the token and for at least the amount owed. undefined when it matches or no fee is owed.
-export const getTipFeeConfigError = (config: TippingConfig, tip: Tip): string | undefined => {
-  const token = config.tokens.find((entry) => getTokenKey(entry) === getTokenKey({ chainId: tip.chainId, type: tip.type, address: tip.token }));
-  if (!token) {
-    return 'the community does not list this token';
-  }
-  const required = getRequiredFee(config, token, tip.type === 'erc721' ? 0n : (tip.amount ?? 0n));
-  if (!required) {
-    return undefined;
-  }
-  if (!tip.fee) {
-    return 'the community requires a fee and the tip has none';
-  }
-  if (tip.fee.to.toLowerCase() !== config.feeRecipient?.toLowerCase()) {
-    return 'the fee did not go to the community fee recipient';
-  }
-  if ((tip.fee.token?.toLowerCase() ?? '') !== (required.token?.toLowerCase() ?? '')) {
-    return 'the fee was paid in another token than the community asks';
-  }
-  return tip.fee.amount < required.amount ? 'the fee is below what the community asks' : undefined;
-};
+// Every transaction a tip record names, the tip's and each fee's, as one key per chain id and hash
+export const getTipTransactionKeys = (tip: Tip): string[] => [
+  ...new Set([tip.txHash, ...tip.fees.map((fee) => fee.txHash)].map((hash) => `${tip.chainId}\n${hash.toLowerCase()}`)),
+];
 
 export interface TipTotal {
   chainId: number;
@@ -523,7 +648,7 @@ export interface TipTotal {
   count: number;
 }
 
-// one total per token on a chain
+// One total per token on a chain, of what reached recipients: a fee is not added to it.
 export const sumTips = (tips: Tip[]): TipTotal[] => {
   const totals = new Map<string, TipTotal>();
   for (const tip of tips) {
@@ -648,60 +773,83 @@ export const getProvenWalletAddresses = async (party: TipParty | undefined, nowS
   });
 };
 
+export interface TipRecipient {
+  // where the tip is sent; undefined when no wallet of the author qualifies, and then no tip is offered
+  address?: string;
+  // a wallet the author proved was left out because it receives a fee of the token entry
+  feeRecipientLeftOut: boolean;
+}
+
 // Where a tip to this comment's author is sent: the author's `eth` entry if its proof verifies,
-// otherwise the first proven entry by key in ascending order. undefined when the author has proven
-// no wallet, and then the author can't be tipped.
-// `excluded` are addresses the tipper has proven too: tipping/v1 rejects a tip whose recipient is also
-// one of the tipper's wallets, so those are skipped.
-export const getTipRecipientAddress = async (
+// otherwise the first proven entry by key in ascending order. Two kinds of entry are left out first,
+// since the community rejects a tip to either: an address the tipper has proven too (`tipperAddresses`),
+// and an address that receives a fee of the token entry (`feeRecipients`), where a tip and a fee to
+// one address could not be told apart.
+export const getTipRecipient = async (
   party: TipParty | undefined,
+  { tipperAddresses = [], feeRecipients = [] }: { tipperAddresses?: string[]; feeRecipients?: string[] } = {},
   nowSeconds?: number,
-  excluded: string[] = [],
   community?: Community,
-): Promise<string | undefined> => {
-  const isExcluded = (address: unknown) => typeof address === 'string' && excluded.some((other) => other.toLowerCase() === address.toLowerCase());
-  if (await getPartyValidationError(party, community)) {
-    return undefined;
-  }
+): Promise<TipRecipient> => {
   const wallets = party?.author?.wallets;
-  const eth = wallets && typeof wallets === 'object' ? (wallets as Record<string, unknown>).eth : undefined;
-  if (eth && !isExcluded((eth as WalletProof).address) && !getWalletProofError(eth, getPartyKeyAddress(party), nowSeconds)) {
-    return (eth as WalletProof).address;
+  const keyAddress = getPartyKeyAddress(party);
+  if (!isPlainObject(wallets) || !keyAddress || (await getPartyValidationError(party, community))) {
+    return { feeRecipientLeftOut: false };
   }
-  return (await getProvenWalletAddresses(party, nowSeconds, community)).find((address) => !isExcluded(address));
+  const getAddress = (key: string): string => (wallets[key] as WalletProof).address;
+  // code unit order, so every client picks the same wallet
+  const proven = Object.keys(wallets)
+    .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
+    .filter((key) => !getWalletProofError(wallets[key], keyAddress, nowSeconds) && !includesAddress(tipperAddresses, getAddress(key)));
+  const pick = (keys: string[]): string | undefined => (keys.includes('eth') ? 'eth' : keys[0]);
+  const key = pick(proven.filter((candidate) => !includesAddress(feeRecipients, getAddress(candidate))));
+  // Said only when the fee rule changed who is paid: the wallet that would have been chosen receives a fee.
+  // A wallet that receives one and would not have been chosen anyway was not left out of anything.
+  const feeRecipientLeftOut = pick(proven) !== key;
+  return { address: key === undefined ? undefined : getAddress(key), feeRecipientLeftOut };
 };
 
 const includesAddress = (addresses: string[], address: string): boolean => addresses.some((proven) => proven.toLowerCase() === address.toLowerCase());
 
-// What the offline check of a tip found out. The check is all signature work on the two comments,
-// no RPC call, and every part is reported so the reader can be shown which one failed.
+// What the offline check of a tip found out: the wallet check of tipping/v1. The check is all signature
+// work on the two comments, no RPC call, and every part is reported so the reader can be shown which one
+// failed. It shows that the two addresses belong to the two authors, and nothing about a payment.
 export interface TipCheck {
   tip: Tip;
   // the reply is a reply to the tipped comment, which is loaded
   isReplyToParent: boolean;
+  // the reply and the tipped comment are signed by different keys
+  differentAuthors: boolean;
   // the tip's sender is an address the tipper has proven
   senderProven: boolean;
-  // the tip's receiver is an address the tipped author has proven
+  // the tip's receiver is an address the tipped author has proven, and the tipper has not
   receiverProven: boolean;
 }
 
-// why a tip did not verify, or undefined when it did
+// why a tip did not pass the wallet check, or undefined when it did
 export const getTipCheckError = (check: TipCheck): string | undefined =>
   !check.isReplyToParent
     ? 'the tipped comment is not loaded, or this is not a reply to it'
-    : !check.senderProven
-      ? 'the sender is not a wallet the tipper proved'
-      : !check.receiverProven
-        ? 'the receiver is not a wallet the tipped author proved'
-        : undefined;
+    : !check.differentAuthors
+      ? 'the tipper and the tipped author are the same key'
+      : !check.senderProven
+        ? 'the sender is not a wallet the tipper proved'
+        : !check.receiverProven
+          ? 'the receiver is not a wallet the tipped author proved, or the tipper proved it too'
+          : undefined;
+
+// The wallets a tip can be paid to: those the tipped author has proven and the tipper has not. An address
+// both have proven is never a wallet of the recipient for that tip.
+export const getTipRecipientWallets = (recipientAddresses: string[], tipperAddresses: string[]): string[] =>
+  recipientAddresses.filter((address) => !includesAddress(tipperAddresses, address));
 
 // Checks the tip a reply carries against the two comments it connects. Undefined when the reply has no
-// tip this client reads. Showing a tip presents its sender and receiver as wallets those authors
+// tip record this client reads. Showing a tip presents its sender and receiver as wallets those authors
 // control, and a community's acceptance can't stand in for the reader's own check: nothing in a
-// comment says whether its community verified wallet proofs. So a tip counts as verified only when
-// - the reply is a reply to the tipped comment,
+// comment says whether its community verified wallet proofs. So a tip is wallet-checked only when
+// - the reply is a reply to the tipped comment, and the two are signed by different keys,
 // - the tip's sender is an address the tipper has proven,
-// - the tip's receiver is an address the tipped author has proven.
+// - the tip's receiver is an address the tipped author has proven, and the tipper has not.
 // All of it is offline. Whether the transaction exists is the community's word, not checked here.
 export const checkTip = async (reply: TipParty | undefined, parent: TipParty | undefined, nowSeconds?: number, community?: Community): Promise<TipCheck | undefined> => {
   const tip = getTip(reply);
@@ -709,13 +857,21 @@ export const checkTip = async (reply: TipParty | undefined, parent: TipParty | u
     return undefined;
   }
   if (!parent || typeof parent.cid !== 'string' || reply?.parentCid !== parent.cid) {
-    return { tip, isReplyToParent: false, senderProven: false, receiverProven: false };
+    return { tip, isReplyToParent: false, differentAuthors: false, senderProven: false, receiverProven: false };
   }
   const [tipperAddresses, recipientAddresses] = await Promise.all([
     getProvenWalletAddresses(reply, nowSeconds, community),
     getProvenWalletAddresses(parent, nowSeconds, community),
   ]);
-  return { tip, isReplyToParent: true, senderProven: includesAddress(tipperAddresses, tip.from), receiverProven: includesAddress(recipientAddresses, tip.to) };
+  const tipperKey = getPartyKeyAddress(reply);
+  const recipientKey = getPartyKeyAddress(parent);
+  return {
+    tip,
+    isReplyToParent: true,
+    differentAuthors: Boolean(tipperKey && recipientKey && tipperKey !== recipientKey),
+    senderProven: includesAddress(tipperAddresses, tip.from),
+    receiverProven: includesAddress(getTipRecipientWallets(recipientAddresses, tipperAddresses), tip.to),
+  };
 };
 
 // The tip a reply carries once it verifies, or undefined.
@@ -797,52 +953,62 @@ interface TipClaimant {
   cid?: unknown;
   parentCid?: unknown;
   tip?: unknown;
-  timestamp?: unknown;
 }
 
-// whether two replies claim the same transaction as a tip of the same comment
-export const claimsSameTransaction = (a: TipClaimant | undefined, b: TipClaimant | undefined): boolean => {
+// Whether the tip records of two replies to the same comment name one transaction on one chain, as
+// the tip's own or as the one that carries a fee.
+export const sharesTransaction = (a: TipClaimant | undefined, b: TipClaimant | undefined): boolean => {
   const tipA = getTip(a);
   const tipB = getTip(b);
-  return Boolean(
-    tipA &&
-    tipB &&
-    typeof a?.parentCid === 'string' &&
-    a.parentCid === b?.parentCid &&
-    tipA.chainId === tipB.chainId &&
-    tipA.txHash.toLowerCase() === tipB.txHash.toLowerCase(),
-  );
+  if (!tipA || !tipB || typeof a?.parentCid !== 'string' || a.parentCid !== b?.parentCid) {
+    return false;
+  }
+  const keys = getTipTransactionKeys(tipA);
+  return getTipTransactionKeys(tipB).some((key) => keys.includes(key));
 };
 
-// For each reply whose tip names a transaction that other replies to the same comment claim too, the
-// ones that come before it: by timestamp, then by cid, so every client orders them the same way.
-// Nothing in a transaction ties it to one reply, only to the tipped comment and to the tipper's
-// wallets, so the same tipper can claim one payment in several replies, and each would verify. A
-// reply stops being a tip only once one of these earlier claims verifies. A claim that merely comes
-// first decides nothing: anyone can copy a public transaction hash into a reply dated earlier.
-export const getEarlierTipClaims = <Reply extends TipClaimant>(replies: (Reply | undefined)[] | undefined): Map<string, Reply[]> => {
-  const claims = new Map<string, { reply: Reply; cid: string; timestamp: number }[]>();
+// For each reply, by cid, the other replies to the same comment whose tip record names one of its
+// transactions, the tip's or a fee's. One payment backs one tip: nothing in a transaction ties it to
+// one reply, only to the tipped comment and to the tipper's wallets, so a community can write the same
+// transaction into several records and each would verify on its own. Once two such records verify,
+// neither is shown as a tip. A record that merely names the hash decides nothing: anyone can copy a
+// public transaction hash, and a copy that does not verify takes nothing from the real tip.
+export const getSharedTransactionClaims = <Reply extends TipClaimant>(replies: (Reply | undefined)[] | undefined): Map<string, Reply[]> => {
+  const claims = new Map<string, { reply: Reply; cid: string }[]>();
   for (const reply of replies ?? []) {
     const tip = getTip(reply);
     if (!reply || !tip || typeof reply.cid !== 'string' || typeof reply.parentCid !== 'string') {
       continue;
     }
-    const key = `${reply.parentCid}\n${tip.chainId}\n${tip.txHash.toLowerCase()}`;
-    const claim = { reply, cid: reply.cid, timestamp: typeof reply.timestamp === 'number' ? reply.timestamp : Infinity };
-    claims.set(key, [...(claims.get(key) ?? []), claim]);
+    for (const transactionKey of getTipTransactionKeys(tip)) {
+      const key = `${reply.parentCid}\n${transactionKey}`;
+      claims.set(key, [...(claims.get(key) ?? []), { reply, cid: reply.cid }]);
+    }
   }
-  const earlier = new Map<string, Reply[]>();
+  // by cid, so a reply that shares several transactions with another is listed once, without a search per pair
+  const others = new Map<string, Map<string, Reply>>();
   for (const rivals of claims.values()) {
-    rivals.sort((a, b) => a.timestamp - b.timestamp || (a.cid < b.cid ? -1 : a.cid > b.cid ? 1 : 0));
-    rivals.forEach(({ cid }, index) => {
-      // a cid listed twice is one reply, not a rival of itself
-      const before = rivals.slice(0, index).flatMap((rival) => (rival.cid === cid ? [] : [rival.reply]));
-      if (before.length && !earlier.has(cid)) {
-        earlier.set(cid, before);
+    if (rivals.length < 2) {
+      continue;
+    }
+    for (const { cid } of rivals) {
+      const known = others.get(cid) ?? new Map<string, Reply>();
+      for (const rival of rivals) {
+        // a cid listed twice is one reply, not a rival of itself
+        if (rival.cid !== cid) {
+          known.set(rival.cid, rival.reply);
+        }
       }
-    });
+      others.set(cid, known);
+    }
   }
-  return earlier;
+  const shared = new Map<string, Reply[]>();
+  for (const [cid, known] of others) {
+    if (known.size) {
+      shared.set(cid, [...known.values()]);
+    }
+  }
+  return shared;
 };
 
 // What a comment was tipped: the verified tips on its loaded replies, summed per chain and token. A community
@@ -866,21 +1032,112 @@ export const getVerifiedTipTotals = (parent: TipParty | undefined, replies: (Tip
 };
 
 // ---------------------------------------------------------------------------------------------
-// sending a tip: what is left to send, and how its two transactions ended
+// offering a tip
 // ---------------------------------------------------------------------------------------------
 
-// the part of a pending tip that says how far sending got
+// what of a comment decides whether its community would accept a reply to it
+interface RepliedComment {
+  removed?: unknown;
+  deleted?: unknown;
+  pendingApproval?: unknown;
+  approved?: unknown;
+  locked?: unknown;
+  archived?: unknown;
+  signature?: { publicKey?: unknown };
+}
+
+interface TipOffer {
+  // the comment to tip
+  comment: RepliedComment | undefined;
+  // the post of its thread, which is the comment itself when a post is tipped; undefined while it is not loaded
+  post: RepliedComment | undefined;
+  community: { roles?: unknown; features?: unknown } | undefined;
+  // the user: the address their role is listed under, and their signing key
+  authorAddress: string | undefined;
+  signerPublicKey: string | undefined;
+  // When the community's ban of the user ends, in seconds, as far as this client can tell: a ban is written
+  // into the updates of the banned author's own comments. undefined when it knows of none.
+  banExpiresAt?: number;
+}
+
+const getReplyBlock = (comment: RepliedComment, what: string): string | undefined =>
+  comment.removed
+    ? `${what} was removed`
+    : comment.deleted
+      ? `${what} was deleted`
+      : comment.pendingApproval
+        ? `${what} is pending approval`
+        : comment.approved === false
+          ? `${what} was disapproved`
+          : undefined;
+
+// Why no tip is offered on a comment, or undefined when one can be. A tip is paid before its reply is
+// published, so every reason the community would refuse the reply, or accept it and never show the tip,
+// has to stop the tip before any money moves:
+// - the comment is the user's own;
+// - the community would reject a reply to it: the comment or its post is removed, deleted, pending
+//   approval or disapproved, the post is archived, or locked while the user is no moderator, or the user
+//   is banned;
+// - the community replaces author identities (pseudonymityMode) and the user is no moderator: the reply
+//   would be served under another key and without its wallets, so its tip could never be checked.
+// The token list and the wallets of both authors are checked elsewhere.
+export const getTipOfferBlock = (
+  { comment, post, community, authorAddress, signerPublicKey, banExpiresAt }: TipOffer,
+  nowSeconds = Date.now() / 1000,
+): string | undefined => {
+  if (!comment) {
+    return 'the comment is not loaded';
+  }
+  if (typeof signerPublicKey === 'string' && comment.signature?.publicKey === signerPublicKey) {
+    return "you can't tip your own comment";
+  }
+  if (!post) {
+    return "the post of this thread is not loaded, so it can't be told whether a reply would be accepted";
+  }
+  const roles = community?.roles;
+  const role: unknown = isPlainObject(roles) && authorAddress ? (roles[authorAddress] as { role?: unknown } | undefined)?.role : undefined;
+  const isModerator = role === 'owner' || role === 'admin' || role === 'moderator';
+  const replyBlock = getReplyBlock(comment, 'the comment') ?? getReplyBlock(post, 'the post');
+  if (replyBlock) {
+    return `${replyBlock}, so the community would reject the tip reply`;
+  }
+  if (post.archived) {
+    return 'the post is archived, so the community would reject the tip reply';
+  }
+  if (post.locked && !isModerator) {
+    return 'the post is locked, so the community would reject the tip reply';
+  }
+  if (banExpiresAt !== undefined && banExpiresAt > nowSeconds) {
+    return 'you are banned from this community, so it would reject the tip reply';
+  }
+  const features = community?.features;
+  if (isPlainObject(features) && features.pseudonymityMode && !isModerator) {
+    return 'this community replaces author identities, so a tip from you could never be shown';
+  }
+  return undefined;
+};
+
+// The key of an entry of the user's own author.wallets whose proof is invalid, or undefined. A community
+// rejects a publication that carries such an entry, so the reply could not carry the claim. An entry
+// of another signature type is unknown, not invalid, and does no harm.
+export const getInvalidWalletKey = (wallets: unknown, authorPublicKey: string | undefined, nowSeconds?: number): string | undefined =>
+  isPlainObject(wallets) ? Object.keys(wallets).find((key) => verifyWalletProof(wallets[key], authorPublicKey, nowSeconds).outcome === 'invalid') : undefined;
+
+// ---------------------------------------------------------------------------------------------
+// sending a tip: what is left to send, and how its transactions ended
+// ---------------------------------------------------------------------------------------------
+
+// the part of a pending tip that says how far sending got: the hash of each fee's transaction and the tip's
 interface TipSendProgress {
-  // set when a fee is owed
-  fee?: object;
-  feeTxHash?: string;
+  // one per fee the tip owes
+  fees?: { txHash?: string }[];
   txHash?: string;
 }
 
 // What a pending tip still has to broadcast. A transfer is sent only when none was recorded for it,
-// which is what makes a resume after a reload safe. The fee goes first so it gets the lower nonce.
-export const getTipSendPlan = ({ fee, feeTxHash, txHash }: TipSendProgress): { sendFee: boolean; sendTip: boolean } => ({
-  sendFee: Boolean(fee && !feeTxHash),
+// which is what makes a resume after a reload safe. The fees go first so they get the lower nonces.
+export const getTipSendPlan = ({ fees = [], txHash }: TipSendProgress): { sendFees: boolean[]; sendTip: boolean } => ({
+  sendFees: fees.map((fee) => !fee.txHash),
   sendTip: !txHash,
 });
 
@@ -888,21 +1145,22 @@ export const getTipSendPlan = ({ fee, feeTxHash, txHash }: TipSendProgress): { s
 export type TransferWait = { ok: true } | { ok: false; error: string };
 
 export type TipSettleOutcome =
-  // both are mined and succeeded: the claim can be published
+  // all are mined and succeeded: the claim can be published
   | { type: 'mined' }
-  // the tip is out and worth nothing without its fee: a new fee can be sent, and the claim published after it
+  // the tip is out and worth nothing without every fee: a failed fee can be sent again, and the claim published after it
   | { type: 'fee-failed'; error: string }
-  // nothing is claimable, whatever happened to the fee
+  // nothing is claimable, whatever happened to the fees
   | { type: 'tip-failed'; error: string };
 
-// The tip and its fee are sent back to back and waited for together, so the tip can be out before the
+// The tip and its fees are sent back to back and waited for together, so the tip can be out before a
 // fee is known to have succeeded. A failed tip comes first: no fee makes it claimable.
-export const getTipSettleOutcome = (tip: TransferWait, fee?: TransferWait): TipSettleOutcome => {
+export const getTipSettleOutcome = (tip: TransferWait, fees: TransferWait[] = []): TipSettleOutcome => {
   if (!tip.ok) {
     return { type: 'tip-failed', error: tip.error };
   }
-  if (fee && !fee.ok) {
-    return { type: 'fee-failed', error: fee.error };
+  const failedFee = fees.find((fee) => !fee.ok);
+  if (failedFee && !failedFee.ok) {
+    return { type: 'fee-failed', error: failedFee.error };
   }
   return { type: 'mined' };
 };
@@ -911,27 +1169,31 @@ export const getTipSettleOutcome = (tip: TransferWait, fee?: TransferWait): TipS
 // pending tips: what the hook keeps in memory and in the browser's storage, as pure steps
 // ---------------------------------------------------------------------------------------------
 
+// the hashes of a tip's fee transactions, as one value to compare
+const getFeeHashes = (tip: TipSendProgress | undefined): string => (tip?.fees ?? []).map((fee) => fee.txHash ?? '').join(',');
+
 // What the hook knows of each tip in progress, by the tipped comment's cid
-export interface PendingTipFlow<T extends { txHash?: string; feeTxHash?: string }> {
+export interface PendingTipFlow<T extends TipSendProgress> {
   pendingTips: Record<string, T | undefined>;
   // its transfers are mined
   mined: Record<string, boolean | undefined>;
-  // its tip is mined but its fee reverted
+  // its tip is mined but one of its fees reverted
   feeFailed: Record<string, boolean | undefined>;
 }
 
 // The flow after another tab saved or cleared tips: the stored tips are now the tips, and what was
 // known about a transaction no longer applies to a tip whose transaction another tab changed. A failed
-// fee in particular: once another tab has replaced it, "resend fee" here would pay a third fee.
-export const getFlowAfterStorageChange = <T extends { txHash?: string; feeTxHash?: string }>(flow: PendingTipFlow<T>, stored: Record<string, T>): PendingTipFlow<T> => ({
+// fee in particular: once another tab has replaced it, "resend fee" here would pay it a third time.
+export const getFlowAfterStorageChange = <T extends TipSendProgress>(flow: PendingTipFlow<T>, stored: Record<string, T>): PendingTipFlow<T> => ({
   pendingTips: stored,
   mined: Object.fromEntries(
-    Object.entries(flow.mined).map(([parentCid, mined]) => [parentCid, stored[parentCid]?.txHash === flow.pendingTips[parentCid]?.txHash && mined]),
+    // every transaction of the tip: a fee another tab sent again is not one this tab saw mined
+    Object.entries(flow.mined).map(([parentCid, mined]) => [parentCid, isSameTip(stored[parentCid], flow.pendingTips[parentCid]) && mined]),
   ),
   feeFailed: Object.fromEntries(
     Object.entries(flow.feeFailed).map(([parentCid, feeFailed]) => [
       parentCid,
-      stored[parentCid] !== undefined && stored[parentCid]?.feeTxHash === flow.pendingTips[parentCid]?.feeTxHash && feeFailed,
+      stored[parentCid] !== undefined && getFeeHashes(stored[parentCid]) === getFeeHashes(flow.pendingTips[parentCid]) && feeFailed,
     ]),
   ),
 });
@@ -964,15 +1226,15 @@ export const writePendingTip = <T>(
   return { pendingTips: merged, saved: true };
 };
 
-// The same tip: the same tip transaction and the same fee transaction. A wait for the receipts that
+// The same tip: the same tip transaction and the same fee transactions. A wait for the receipts that
 // started on one tip must not act on another that replaced it in the meantime, such as a fee another
 // tab sent again.
-export const isSameTip = (a: { txHash?: string; feeTxHash?: string } | undefined, b: { txHash?: string; feeTxHash?: string } | undefined): boolean =>
-  a !== undefined && b !== undefined && a.txHash === b.txHash && a.feeTxHash === b.feeTxHash;
+export const isSameTip = (a: TipSendProgress | undefined, b: TipSendProgress | undefined): boolean =>
+  a !== undefined && b !== undefined && a.txHash === b.txHash && getFeeHashes(a) === getFeeHashes(b);
 
-// The flow after the wait for a tip's receipts ended: mined, or its fee failed. Unchanged when the tip
+// The flow after the wait for a tip's receipts ended: mined, or one of its fees failed. Unchanged when the tip
 // held for this comment is no longer the one that was waited for.
-export const getFlowAfterSettle = <T extends { txHash?: string; feeTxHash?: string }>(
+export const getFlowAfterSettle = <T extends TipSendProgress>(
   flow: PendingTipFlow<T>,
   parentCid: string,
   settled: T,

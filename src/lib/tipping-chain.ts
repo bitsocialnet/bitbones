@@ -145,6 +145,14 @@ interface TransferOptions {
   parentBinding: Hex;
 }
 
+const burnAbi = [{ type: 'function', name: 'burn', stateMutability: 'nonpayable', inputs: [{ name: 'value', type: 'uint256' }], outputs: [] }] as const;
+
+// An ERC-20 moved to the zero address is destroyed by the token's own burn(uint256), which is how
+// tipping/v1 pays a fee whose recipient is the zero address: many tokens revert on a plain transfer
+// there. The Transfer event to the zero address that the community looks for is the same. Only a fee
+// goes there: a tip is paid to a wallet its author proved.
+const isBurn = (token: ChainToken, to: string): boolean => token.type === 'erc20' && BigInt(to) === 0n;
+
 // The transaction of one plain transfer from `from`, ending with the parent binding (tipping/v1):
 // the native coin is a direct send whose data is the suffix, a token transfer is the normal
 // calldata followed by the suffix, which the ABI decoder ignores.
@@ -154,8 +162,9 @@ const buildTransfer = ({ token, to: recipient, amountOrTokenId, parentBinding: s
   if (token.type === 'native') {
     return { to: to as Address, value: amountOrTokenId, data: suffix };
   }
-  const data =
-    token.type === 'erc20'
+  const data = isBurn(token, to)
+    ? encodeFunctionData({ abi: burnAbi, functionName: 'burn', args: [amountOrTokenId] })
+    : token.type === 'erc20'
       ? encodeFunctionData({ abi: erc20Abi, functionName: 'transfer', args: [to as Address, amountOrTokenId] })
       : encodeFunctionData({ abi: erc721Abi, functionName: 'safeTransferFrom', args: [from, to as Address, amountOrTokenId] });
   return { to: token.address as Address, data: concatHex([data, suffix]) };
@@ -182,7 +191,8 @@ export const simulateTransfer = async (options: TransferOptions & { privateKey: 
   const client = getPublicClient(options.rpcUrl);
   const transaction = buildTransfer(options, account.address);
   const [gas, fees] = await Promise.all([client.estimateGas({ account, ...transaction }), getFees(client)]);
-  if (options.token.type === 'erc20') {
+  // burn(uint256) returns nothing to read
+  if (options.token.type === 'erc20' && !isBurn(options.token, options.to)) {
     // a token that returns false instead of reverting passes the gas estimate and moves nothing
     const { data } = await client.call({ account, ...transaction });
     if (data && data !== '0x' && decodeFunctionResult({ abi: erc20Abi, functionName: 'transfer', data }) === false) {
@@ -306,18 +316,8 @@ interface ExpectedTransfer {
 // rejection of waitForTransaction (a timeout, an RPC error) says nothing about the transaction.
 export class TransferFailedError extends Error {}
 
-// resolves once the transaction is mined, and rejects if it reverted. With `expectedTransfer` it
-// also rejects when the receipt holds no such Transfer: some tokens return false instead of
-// reverting, so the transaction succeeds and nothing moves.
-export const waitForTransaction = async (rpcUrl: string, hash: string, expectedTransfer?: ExpectedTransfer): Promise<void> => {
-  const receipt = await getPublicClient(rpcUrl).waitForTransactionReceipt({ hash: hash as Hash });
-  // a transaction of the same nonce that replaced it is a different transaction, mined or not
-  if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) {
-    throw new TransferFailedError(`transaction ${hash} was replaced by ${receipt.transactionHash}`);
-  }
-  if (receipt.status !== 'success') {
-    throw new TransferFailedError(`transaction ${hash} reverted`);
-  }
+// rejects when a successful receipt does not hold the expected Transfer
+const assertTransferred = (receipt: { logs: { address: string; topics: readonly Hex[]; data: Hex }[] }, hash: string, expectedTransfer: ExpectedTransfer | undefined) => {
   if (
     expectedTransfer &&
     !receipt.logs.some(
@@ -336,6 +336,32 @@ export const waitForTransaction = async (rpcUrl: string, hash: string, expectedT
   }
 };
 
+// Resolves once the transaction is mined and has `confirmations`, its own block counted, and rejects if
+// it reverted. With `expectedTransfer` it also rejects when the receipt holds no such Transfer: some
+// tokens return false instead of reverting, so the transaction succeeds and nothing moves.
+export const waitForTransaction = async (rpcUrl: string, hash: string, expectedTransfer?: ExpectedTransfer, confirmations = 1): Promise<void> => {
+  const client = getPublicClient(rpcUrl);
+  const receipt = await client.waitForTransactionReceipt({ hash: hash as Hash });
+  // a transaction of the same nonce that replaced it is a different transaction, mined or not
+  if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) {
+    throw new TransferFailedError(`transaction ${hash} was replaced by ${receipt.transactionHash}`);
+  }
+  if (receipt.status !== 'success') {
+    throw new TransferFailedError(`transaction ${hash} reverted`);
+  }
+  assertTransferred(receipt, hash, expectedTransfer);
+  if (confirmations > 1) {
+    // No time limit: a community can ask for a depth that takes many minutes, and the payment is already
+    // made. A wait that is cut short by a reload is picked up again by "continue".
+    const deep = await client.waitForTransactionReceipt({ hash: hash as Hash, confirmations, timeout: 0 });
+    if (deep.transactionHash.toLowerCase() !== hash.toLowerCase() || deep.status !== 'success') {
+      throw new TransferFailedError(`transaction ${hash} did not stay in the chain`);
+    }
+    // after a reorganization the same transaction can be mined again in another block and move nothing there
+    assertTransferred(deep, hash, expectedTransfer);
+  }
+};
+
 export const getWalletAddress = (privateKey: Hex): Address => privateKeyToAccount(privateKey).address;
 
 export const signWalletMessage = (privateKey: Hex, message: string): Promise<Hex> => privateKeyToAccount(privateKey).signMessage({ message });
@@ -347,35 +373,28 @@ export interface OnChainTipCheck {
   sentByTipper: boolean;
   // ends with the parent binding of the tipped comment
   hasBinding: boolean;
-  // moves the token, between those wallets, in at least that amount
+  // carries the transfer the record names: that token, between those wallets, in exactly that amount
   matchesTip: boolean;
 }
 
-interface TransferToCheck {
-  txHash: string;
-  type: TipTokenType;
-  // the token contract; undefined for native
-  token?: string;
-  // the tipper's proven wallets: the transaction must be sent by one, and a token moves out of one
-  senders: string[];
-  // the wallet the tip says paid: the transfer must come from it, not from another wallet of the tipper's
-  from?: string;
-  to: string;
-  amount?: bigint;
-  tokenId?: string;
+// the same facts about the transaction that carries one fee of the record
+export interface OnChainFeeCheck extends OnChainTipCheck {
+  // the address the fee was paid to, in lowercase
+  recipient: string;
 }
 
-// Looks one transaction up, as tipping/v1 verifies it: mined, succeeded, sent by the tipper, ending
-// with the parent binding, and a transfer of that token to that wallet of at least that amount.
-// `logIndexes` are the Transfer events that match, so two payments in one transaction can be told apart
-interface TransferCheck extends OnChainTipCheck {
-  logIndexes: number[];
-  // the block the transaction was mined in
-  blockNumber?: bigint;
+interface ReadTransaction {
+  from: string;
+  to: string | undefined;
+  value: bigint;
+  input: string;
+  succeeded: boolean;
+  blockNumber: bigint;
+  logs: { address: string; topics: readonly Hex[]; data: Hex }[];
 }
 
-const checkTransferOnChain = async (client: PublicClient, transfer: TransferToCheck, parentBinding: Hex): Promise<TransferCheck> => {
-  const hash = transfer.txHash as Hash;
+// A transaction with its receipt, or undefined when it is not mined
+const readTransaction = async (client: PublicClient, hash: Hash): Promise<ReadTransaction | undefined> => {
   // only "no receipt yet" means not mined: a rate limit or a timeout says nothing about the transaction
   const receipt = await client.getTransactionReceipt({ hash }).catch((error: unknown) => {
     if (error instanceof TransactionReceiptNotFoundError) {
@@ -384,92 +403,145 @@ const checkTransferOnChain = async (client: PublicClient, transfer: TransferToCh
     throw error;
   });
   if (!receipt) {
-    return { mined: false, succeeded: false, sentByTipper: false, hasBinding: false, matchesTip: false, logIndexes: [] };
+    return undefined;
   }
   const transaction = await client.getTransaction({ hash });
-  const senders = transfer.senders.map((sender) => sender.toLowerCase());
-  const to = transfer.to.toLowerCase();
-  const from = transfer.from?.toLowerCase();
-  let matchesTip: boolean;
-  let logIndexes: number[] = [];
-  if (transfer.type === 'native') {
-    matchesTip =
-      (from === undefined || transaction.from.toLowerCase() === from) &&
-      transaction.to?.toLowerCase() === to &&
-      (transfer.amount === undefined || transaction.value >= transfer.amount);
-  } else {
-    const token = transfer.token?.toLowerCase();
-    // ERC-20 and ERC-721 emit the same Transfer event; only the last argument differs (value or token id)
-    logIndexes = receipt.logs.flatMap((log, position) => {
-      if (log.address.toLowerCase() !== token || log.topics[0] !== transferTopic) {
-        return [];
-      }
-      // ERC-20 has two indexed arguments and the value in data, ERC-721 three and no data: the other
-      // standard's event on the same contract is not this transfer, and decoding it would throw
-      if (log.topics.length !== (transfer.type === 'erc721' ? 4 : 3) || (transfer.type !== 'erc721' && log.data === '0x')) {
-        return [];
-      }
-      if (!(from === undefined ? senders : [from]).includes(topicAddress(log.topics[1])) || topicAddress(log.topics[2]) !== to) {
-        return [];
-      }
-      if (transfer.type === 'erc721') {
-        return log.topics[3] !== undefined && BigInt(log.topics[3]).toString() === transfer.tokenId ? [position] : [];
-      }
-      return transfer.amount === undefined || BigInt(log.data) >= transfer.amount ? [position] : [];
-    });
-    matchesTip = logIndexes.length > 0;
-  }
   return {
-    mined: true,
+    from: transaction.from.toLowerCase(),
+    to: transaction.to?.toLowerCase(),
+    value: transaction.value,
+    input: transaction.input,
     succeeded: receipt.status === 'success',
-    sentByTipper: senders.includes(transaction.from.toLowerCase()),
-    hasBinding: transaction.input.toLowerCase().endsWith(parentBinding.substring(2).toLowerCase()),
-    matchesTip,
-    logIndexes,
     blockNumber: receipt.blockNumber,
+    logs: receipt.logs,
   };
 };
 
+// One Transfer event of a token contract, or undefined when the log is not one of that shape. ERC-20
+// and ERC-721 emit the same event and differ in its last argument: ERC-20 has two indexed arguments and
+// the value in data, ERC-721 three and no data. The other standard's event on the same contract is not
+// this transfer, and decoding it would throw.
+const readTransferLog = (
+  log: ReadTransaction['logs'][number],
+  token: string,
+  type: 'erc20' | 'erc721',
+): { from: string; to: string; amountOrTokenId: bigint } | undefined => {
+  if (log.address.toLowerCase() !== token || log.topics[0] !== transferTopic) {
+    return undefined;
+  }
+  if (type === 'erc721') {
+    return log.topics.length === 4 && log.topics[3]
+      ? { from: topicAddress(log.topics[1]), to: topicAddress(log.topics[2]), amountOrTokenId: BigInt(log.topics[3]) }
+      : undefined;
+  }
+  return log.topics.length === 3 && log.data !== '0x'
+    ? { from: topicAddress(log.topics[1]), to: topicAddress(log.topics[2]), amountOrTokenId: BigInt(log.data) }
+    : undefined;
+};
+
+const notMined: OnChainTipCheck = { mined: false, succeeded: false, sentByTipper: false, hasBinding: false, matchesTip: false };
+
 export interface OnChainTipResult {
   tip: OnChainTipCheck;
-  // undefined when the tip carries no fee
-  fee?: OnChainTipCheck;
-  // how deep the tip's transaction is, its own block counted. undefined when it is not mined or the
-  // chain's head could not be read.
+  // one per fee of the record, in its order
+  fees: OnChainFeeCheck[];
+  // How deep the shallowest transaction of the record is, its own block counted. undefined when one is
+  // not mined or the chain's head could not be read.
   confirmations?: number;
 }
 
-// Looks the tip's transaction, and its fee's, up on their chain. `senders` are the wallets the
-// tipper has proven and `parentBinding` is the tipped comment's. Rejects with the RPC's own error when the
-// chain cannot be reached or reports another chain id.
-export const checkTipOnChain = async (rpcUrl: string, tip: Tip, senders: string[], parentBinding: Hex): Promise<OnChainTipResult> => {
+// Checks a tip record against its chain, as BSIP-24 verifies one: the tip's transaction and the one
+// that carries each fee are mined, succeeded, sent by a wallet the tipper proved and end with the
+// parent binding, and each carries what the record says. `senders` are the wallets the tipper has
+// proven, `recipients` those the tipped author has proven and the tipper has not, and `parentBinding`
+// is the tipped comment's. The community's current options are not applied: they can change after a tip
+// was accepted. Rejects with the RPC's own error when the chain cannot be reached or reports another
+// chain id.
+export const checkTipOnChain = async (rpcUrl: string, tip: Tip, senders: string[], recipients: string[], parentBinding: Hex): Promise<OnChainTipResult> => {
   await ensureRpcChainId(rpcUrl, tip.chainId);
   const client = getPublicClient(rpcUrl);
-  const [tipCheck, feeCheck] = await Promise.all([
-    checkTransferOnChain(client, { ...tip, senders }, parentBinding),
-    tip.fee
-      ? checkTransferOnChain(
-          client,
-          { txHash: tip.fee.txHash, type: tip.fee.token ? 'erc20' : 'native', token: tip.fee.token, senders, to: tip.fee.to, amount: tip.fee.amount },
-          parentBinding,
-        )
-      : undefined,
-  ]);
-  // The fee can be in the tip's transaction only as a batch of two token transfers, which need two
-  // Transfer events: one event cannot pay both, and a native coin fee is always its own transaction.
-  const sameTransaction = tip.fee && tip.fee.txHash.toLowerCase() === tip.txHash.toLowerCase();
-  const distinctPayments =
-    tip.type !== 'native' &&
-    tip.fee?.token !== undefined &&
-    feeCheck !== undefined &&
-    tipCheck.logIndexes.some((tipLog) => feeCheck.logIndexes.some((feeLog) => feeLog !== tipLog));
-  const strip = ({ logIndexes: _logIndexes, blockNumber: _blockNumber, ...check }: TransferCheck): OnChainTipCheck => check;
+  const tipperWallets = senders.map((sender) => sender.toLowerCase());
+  const recipientWallets = recipients.map((recipient) => recipient.toLowerCase());
+  const tipHash = tip.txHash.toLowerCase();
+  // two fees can share a transaction, with each other or with the tip, and it is read once
+  const hashes = [...new Set([tipHash, ...tip.fees.map((fee) => fee.txHash.toLowerCase())])];
+  const read = await Promise.all(hashes.map((hash) => readTransaction(client, hash as Hash)));
+  const getTransaction = (hash: string) => read[hashes.indexOf(hash.toLowerCase())];
+  const suffix = parentBinding.substring(2).toLowerCase();
+  const getFacts = (transaction: ReadTransaction, matchesTip: boolean): OnChainTipCheck => ({
+    mined: true,
+    succeeded: transaction.succeeded,
+    sentByTipper: tipperWallets.includes(transaction.from),
+    hasBinding: transaction.input.toLowerCase().endsWith(suffix),
+    matchesTip,
+  });
+
+  const from = tip.from.toLowerCase();
+  const to = tip.to.toLowerCase();
+  const tipTransaction = getTransaction(tipHash);
+  // the position of the tip's own Transfer event, which no fee of the same transaction can be
+  let tipLog: number | undefined;
+  let tipCheck = notMined;
+  if (tipTransaction) {
+    let matchesTip: boolean;
+    if (tip.type === 'native') {
+      // a direct send, of exactly the amount and of more than nothing
+      matchesTip = tipTransaction.from === from && tipTransaction.to === to && tip.amount !== undefined && tip.amount > 0n && tipTransaction.value === tip.amount;
+    } else {
+      const { type } = tip;
+      const token = tip.token?.toLowerCase() ?? '';
+      // The tip is the first Transfer of the token between any wallet of the tipper and any wallet of the
+      // tipped author, since the tip comes first in a shared transaction. The record must name that event,
+      // or a record could name a later, larger transfer as the tip and the real tip as its fee.
+      tipLog = tipTransaction.logs.findIndex((log) => {
+        const transfer = readTransferLog(log, token, type);
+        return transfer !== undefined && tipperWallets.includes(transfer.from) && recipientWallets.includes(transfer.to);
+      });
+      const transfer = tipLog === -1 ? undefined : readTransferLog(tipTransaction.logs[tipLog], token, type);
+      matchesTip =
+        transfer !== undefined &&
+        transfer.from === from &&
+        transfer.to === to &&
+        // as numbers: a token id written with leading zeros is the same token
+        (type === 'erc721'
+          ? tip.tokenId !== undefined && /^\d+$/.test(tip.tokenId) && transfer.amountOrTokenId === BigInt(tip.tokenId)
+          : transfer.amountOrTokenId === tip.amount);
+    }
+    tipCheck = getFacts(tipTransaction, matchesTip);
+  }
+
+  const fees = tip.fees.map((fee): OnChainFeeCheck => {
+    const recipient = fee.recipient.toLowerCase();
+    const feeHash = fee.txHash.toLowerCase();
+    const transaction = getTransaction(feeHash);
+    if (!transaction) {
+      return { ...notMined, recipient };
+    }
+    let matchesTip: boolean;
+    if (fee.token) {
+      const token = fee.token.toLowerCase();
+      // any Transfer of that amount to the recipient that is not the tip's own event. A burned fee to the
+      // zero address is this same event.
+      matchesTip = transaction.logs.some((log, position) => {
+        const transfer = readTransferLog(log, token, 'erc20');
+        return (
+          transfer !== undefined &&
+          !(feeHash === tipHash && position === tipLog) &&
+          tipperWallets.includes(transfer.from) &&
+          transfer.to === recipient &&
+          transfer.amountOrTokenId === fee.amount
+        );
+      });
+    } else {
+      // a native fee is always a transaction of its own
+      matchesTip = feeHash !== tipHash && transaction.to === recipient && transaction.value === fee.amount;
+    }
+    return { ...getFacts(transaction, matchesTip), recipient };
+  });
+
   // a head that can't be read leaves the depth unknown, and the check itself stands
-  const head = tipCheck.blockNumber === undefined ? undefined : await client.getBlockNumber({ cacheTime: 0 }).catch(() => undefined);
-  const confirmations = head === undefined || tipCheck.blockNumber === undefined ? undefined : Number(head - tipCheck.blockNumber) + 1;
-  return {
-    tip: strip(tipCheck),
-    fee: feeCheck && (sameTransaction && !distinctPayments ? { ...strip(feeCheck), matchesTip: false } : strip(feeCheck)),
-    ...(confirmations !== undefined && { confirmations }),
-  };
+  const allMined = read.every((transaction) => transaction !== undefined);
+  const head = allMined ? await client.getBlockNumber({ cacheTime: 0 }).catch(() => undefined) : undefined;
+  const newestBlock = read.reduce<bigint>((newest, transaction) => (transaction && transaction.blockNumber > newest ? transaction.blockNumber : newest), 0n);
+  return { tip: tipCheck, fees, ...(head !== undefined && { confirmations: Number(head - newestBlock) + 1 }) };
 };

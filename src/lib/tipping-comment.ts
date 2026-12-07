@@ -1,6 +1,6 @@
 import { validateComment } from '@bitsocial/bitsocial-react-hooks';
 import type { Comment } from '@bitsocial/bitsocial-react-hooks';
-import { getEarlierTipClaims, getSignedRecordMismatch, setCommentValidator } from './tipping';
+import { getSharedTransactionClaims, getSignedRecordMismatch, setCommentValidator } from './tipping';
 
 // Registers the check of a carrying comment's own signature, which src/lib/tipping.ts runs before it
 // trusts anything a tip reads off a comment. Import this module wherever tipping reads a comment.
@@ -25,7 +25,7 @@ setCommentValidator(async (party, community) => {
 export const withLatestTip = (comment: Comment | undefined, updatedComment: Comment | undefined): Comment | undefined =>
   comment && updatedComment?.tip !== undefined ? { ...comment, tip: updatedComment.tip, raw: updatedComment.raw ?? comment.raw } : comment;
 
-// For each reply, by cid, the earlier replies to the same comment that claim the same transaction as
-// its tip. `updatedReplies` are the live versions, by the same index.
+// For each reply, by cid, the other replies to the same comment whose tip names one of its transactions.
+// `updatedReplies` are the live versions, by the same index.
 export const getTipRivals = (replies: (Comment | undefined)[] | undefined, updatedReplies?: (Comment | undefined)[]): Map<string, Comment[]> =>
-  getEarlierTipClaims(replies?.map((reply, index) => withLatestTip(reply, updatedReplies?.[index])));
+  getSharedTransactionClaims(replies?.map((reply, index) => withLatestTip(reply, updatedReplies?.[index])));
