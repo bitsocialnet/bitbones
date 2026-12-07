@@ -1,5 +1,6 @@
 import { setAccount, useAccount } from '@bitsocial/bitsocial-react-hooks';
 import type { Account, Wallet } from '@bitsocial/bitsocial-react-hooks';
+import accountsStore from '@bitsocial/bitsocial-react-hooks/dist/stores/accounts/index.js';
 import { useEffect } from 'react';
 import type { Hex } from 'viem';
 import {
@@ -32,10 +33,28 @@ export const getInAppWallet = (account: Account | undefined): InAppWallet | unde
     if (!privateKey) {
       return undefined;
     }
-    wallet = { privateKey, address: getWalletAddress(privateKey) };
+    try {
+      wallet = { privateKey, address: getWalletAddress(privateKey) };
+    } catch {
+      // not a key of the curve, such as the all-zero seed of a restored account: it has no in-app wallet
+      return undefined;
+    }
     inAppWallets.set(signerPrivateKey, wallet);
   }
   return wallet;
+};
+
+// The account as the store holds it now. A hook's account is the one of its last render, and anything
+// awaited since may have changed it: an account saved from such a copy would undo that change.
+export const getCurrentAccount = (accountId: string | undefined): Account | undefined => (accountId ? accountsStore.getState().accounts[accountId] : undefined);
+
+// Changes the wallets of an account as it is now, and nothing else of it.
+export const setAccountWallets = async (accountId: string | undefined, change: (wallets: Record<string, Wallet>) => Record<string, Wallet>): Promise<void> => {
+  const current = getCurrentAccount(accountId);
+  if (!current) {
+    throw Error('the account no longer exists');
+  }
+  await setAccount({ ...current, author: { ...current.author, wallets: change(current.author?.wallets ?? {}) } });
 };
 
 // the key address a wallet proof names: the account's signing key, never author.address
@@ -81,7 +100,15 @@ export const isInAppWalletProven = (account: Account | undefined): boolean => {
 // A tip's sender must be an address the tipper has proven, and tips are sent from the in-app wallet,
 // so this makes sure the account publishes a valid proof of it. Which author.wallets key it sits
 // under does not matter. Resolves to the in-app wallet address.
-export const ensureInAppWallet = async (account: Account | undefined): Promise<string> => {
+export const ensureInAppWallet = async (callerAccount: Account | undefined): Promise<string> => {
+  // The account as it is now, not the caller's copy, which can be from before a confirm dialog: a wallet the
+  // user saved in the meantime decides which key is free, and must not be replaced by this one.
+  const account = getCurrentAccount(callerAccount?.id) ?? callerAccount;
+  // The caller goes on to sign with the key of its own copy. If the account's key was replaced meanwhile,
+  // the wallet proven here would be another one than the wallet that pays, and the tip could not be claimed.
+  if (account?.signer?.privateKey !== callerAccount?.signer?.privateKey) {
+    throw Error("this account's key was changed while the tip was prepared. Nothing was sent: start the tip again.");
+  }
   const inAppWallet = getInAppWallet(account);
   if (!account || !inAppWallet) {
     throw Error('this account has no in-app wallet');
@@ -96,7 +123,8 @@ export const ensureInAppWallet = async (account: Account | undefined): Promise<s
     throw Error(`this account already publishes other wallets as eth and evm. Remove one in settings so the in-app wallet ${inAppWallet.address} can be published`);
   }
   const wallet = await signInAppWallet(account, inAppWallet);
-  await setAccount({ ...account, author: { ...account.author, wallets: { ...wallets, [key]: wallet } } });
+  // written into the account as it is now: signing was awaited, and the account may have been edited meanwhile
+  await setAccountWallets(account.id, (current) => ({ ...current, [key]: wallet }));
   return inAppWallet.address;
 };
 
@@ -125,7 +153,12 @@ export const useWalletProofMigration = (): void => {
         }
       }
       if (Object.keys(resigned).length) {
-        await setAccount({ ...account, author: { ...account.author, wallets: { ...wallets, ...resigned } } });
+        // Only the re-signed entries change, in the account as it is now, and only those still there with
+        // the same address: an edit made while the proofs were signed is kept.
+        await setAccountWallets(accountId, (current) => ({
+          ...current,
+          ...Object.fromEntries(Object.entries(resigned).filter(([key, wallet]) => isSameAddress(current[key]?.address, wallet.address))),
+        }));
       }
     })()
       .catch((error) => console.warn('failed re-signing the in-app wallet', error))

@@ -24,7 +24,7 @@ import type { Tip, TipToken, TipTokenType, TippingConfig } from '../../lib/tippi
 import { withLatestTip } from '../../lib/tipping-comment';
 import { checkTipOnChain, getBalanceOnce, getTokenInfo } from '../../lib/tipping-chain';
 import type { OnChainTipResult } from '../../lib/tipping-chain';
-import { getOnChainFactsError, getTipErrorReport } from '../../lib/tipping-verification';
+import { getOnChainFactsError, getTipErrorReport, getTipResultKey } from '../../lib/tipping-verification';
 import type { TipVerification } from '../../lib/tipping-verification';
 import { getInAppWallet } from '../../hooks/use-in-app-wallet';
 import useTip, { useHasPendingTip } from '../../hooks/use-tip';
@@ -232,11 +232,19 @@ type OnChainState = { status: 'idle' } | { status: 'checking' } | { status: 'don
 // result was. On a click: the lookup that decides whether a tip is shown is kept, and this one is not.
 const OnChainCheck = ({ comment, reply, tip, community }: Pick<TipRowProps, 'comment' | 'reply' | 'tip' | 'community'>) => {
   const rpcUrl = useTippingRpcUrl(tip.chainId);
-  const [state, setState] = useState<OnChainState>({ status: 'idle' });
+  // The result belongs to the record it was found for. A community can rewrite a tip in a later update, and
+  // what the chain said about the earlier one says nothing about the new one.
+  const tipKey = getTipResultKey(tip, String(reply.cid), String(comment.cid));
+  const [checked, setChecked] = useState<{ tipKey: string; request: number; state: OnChainState }>({ tipKey, request: 0, state: { status: 'idle' } });
+  const state: OnChainState = checked.tipKey === tipKey ? checked.state : { status: 'idle' };
   const verify = () => {
     if (!rpcUrl) {
       return;
     }
+    const request = checked.request + 1;
+    // A check writes its result only while it is the latest one asked for: one started for an earlier
+    // record, or before "verify again", must not replace a newer check's result when it ends after it.
+    const setState = (next: OnChainState) => setChecked((current) => (current.request > request ? current : { tipKey, request, state: next }));
     setState({ status: 'checking' });
     // every transaction has to be sent by one of the tipper's proven wallets and end with the binding of the
     // tipped comment, and the tip is the first transfer to a wallet the tipped author proved

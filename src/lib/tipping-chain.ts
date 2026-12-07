@@ -173,7 +173,9 @@ const buildTransfer = ({ token, to: recipient, amountOrTokenId, parentBinding: s
 // The fees a transfer is signed with, so that the cost checked before sending is the cost sent: the
 // node refuses a transaction whose balance does not cover gas times the fee cap. A chain without
 // EIP-1559 fees is priced by its gas price.
-const getFees = async (client: PublicClient): Promise<{ maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | { gasPrice: bigint }> => {
+export type GasFees = { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint } | { gasPrice: bigint };
+
+const getFees = async (client: PublicClient): Promise<GasFees> => {
   try {
     const { maxFeePerGas, maxPriorityFeePerGas } = await client.estimateFeesPerGas({ chain: null, type: 'eip1559' });
     return { maxFeePerGas, maxPriorityFeePerGas };
@@ -185,12 +187,24 @@ const getFees = async (client: PublicClient): Promise<{ maxFeePerGas: bigint; ma
 // What sending would cost, without sending: the gas the transfer needs, and the most the transaction
 // will pay per gas. A receiver with code, or a token contract that rejects trailing calldata, reverts
 // here, before any money has moved. Rejects with the RPC's error then.
-export const simulateTransfer = async (options: TransferOptions & { privateKey: Hex }): Promise<{ gas: bigint; gasPrice: bigint }> => {
+// `fees` are the gas fees the cost was counted with: handed to signTransfer, the transfer is signed with
+// the cap that was checked against the balance, not with one read again later.
+export const simulateTransfer = async (options: TransferOptions & { privateKey: Hex }): Promise<{ gas: bigint; gasPrice: bigint; fees: GasFees }> => {
   await ensureRpcChainId(options.rpcUrl, options.token.chainId);
   const account = privateKeyToAccount(options.privateKey);
   const client = getPublicClient(options.rpcUrl);
   const transaction = buildTransfer(options, account.address);
   const [gas, fees] = await Promise.all([client.estimateGas({ account, ...transaction }), getFees(client)]);
+  if (options.token.type === 'erc721') {
+    // A gas estimate passes on a contract that takes any call and moves nothing, and the fee would then be
+    // paid for an NFT that stayed where it was. The sender has to own the token to begin with.
+    const owner = await client
+      .readContract({ address: options.token.address as Address, abi: erc721Abi, functionName: 'ownerOf', args: [options.amountOrTokenId] })
+      .catch(() => undefined);
+    if (owner?.toLowerCase() !== account.address.toLowerCase()) {
+      throw Error(`the in-app wallet does not own token #${options.amountOrTokenId} of ${options.token.address}, or the contract is no ERC-721`);
+    }
+  }
   // burn(uint256) returns nothing to read
   if (options.token.type === 'erc20' && !isBurn(options.token, options.to)) {
     // a token that returns false instead of reverting passes the gas estimate and moves nothing
@@ -199,7 +213,7 @@ export const simulateTransfer = async (options: TransferOptions & { privateKey: 
       throw Error('the token returned false for this transfer, so it would move nothing');
     }
   }
-  return { gas, gasPrice: 'gasPrice' in fees ? fees.gasPrice : fees.maxFeePerGas };
+  return { gas, gasPrice: 'gasPrice' in fees ? fees.gasPrice : fees.maxFeePerGas, fees };
 };
 
 // A transfer signed here and not sent yet. Its hash is known before the RPC has seen it, so it can
@@ -213,11 +227,12 @@ export interface SignedTransfer {
 // A tip and its fee are signed back to back, before either is mined. `nonce` pins the transaction's
 // place in the sender's queue: left to the RPC, the second could read a pending count that does not
 // include the first yet and take the same nonce. Refuses to sign unless the RPC reports the token's chain id.
-export const signTransfer = async (options: TransferOptions & { privateKey: Hex; nonce: number }): Promise<SignedTransfer> => {
+export const signTransfer = async (options: TransferOptions & { privateKey: Hex; nonce: number; fees?: GasFees }): Promise<SignedTransfer> => {
   await ensureRpcChainId(options.rpcUrl, options.token.chainId);
   const account = privateKeyToAccount(options.privateKey);
   const walletClient = createWalletClient({ account, transport: http(options.rpcUrl) });
-  const fees = await getFees(getPublicClient(options.rpcUrl));
+  // the fees a simulation priced the transfer at, where one was just made; read now for a transfer signed later
+  const fees = options.fees ?? (await getFees(getPublicClient(options.rpcUrl)));
   const request = await walletClient.prepareTransactionRequest({
     chain: null,
     ...buildTransfer(options, account.address),
@@ -318,21 +333,29 @@ export class TransferFailedError extends Error {}
 
 // rejects when a successful receipt does not hold the expected Transfer
 const assertTransferred = (receipt: { logs: { address: string; topics: readonly Hex[]; data: Hex }[] }, hash: string, expectedTransfer: ExpectedTransfer | undefined) => {
-  if (
-    expectedTransfer &&
-    !receipt.logs.some(
-      (log) =>
-        log.address.toLowerCase() === expectedTransfer.token.toLowerCase() &&
-        log.topics[0] === transferTopic &&
-        // an ERC-20 Transfer has 3 topics and its amount in data; an ERC-721-shaped log (4 topics, or empty
-        // data) must be skipped, not decoded: BigInt('0x') throws and would make the wait indeterminate
-        log.topics.length === 3 &&
-        log.data !== '0x' &&
-        topicAddress(log.topics[2]) === expectedTransfer.to.toLowerCase() &&
-        BigInt(log.data) >= expectedTransfer.amount,
-    )
-  ) {
-    throw new TransferFailedError(`transaction ${hash} succeeded but moved nothing to ${expectedTransfer.to}`);
+  if (!expectedTransfer) {
+    return;
+  }
+  // what the token's Transfer events say reached the receiver, the largest of them
+  const received = receipt.logs.flatMap((log) =>
+    log.address.toLowerCase() === expectedTransfer.token.toLowerCase() &&
+    log.topics[0] === transferTopic &&
+    // an ERC-20 Transfer has 3 topics and its amount in data; an ERC-721-shaped log (4 topics, or empty
+    // data) must be skipped, not decoded: BigInt('0x') throws and would make the wait indeterminate
+    log.topics.length === 3 &&
+    log.data !== '0x' &&
+    topicAddress(log.topics[2]) === expectedTransfer.to.toLowerCase()
+      ? [BigInt(log.data)]
+      : [],
+  );
+  if (!received.some((amount) => amount >= expectedTransfer.amount)) {
+    const most = received.reduce((largest, amount) => (amount > largest ? amount : largest), 0n);
+    // a token that takes a cut on every transfer delivers less than was sent, and sending again does the same
+    throw new TransferFailedError(
+      most > 0n
+        ? `transaction ${hash} moved ${most} base units to ${expectedTransfer.to}, short of the ${expectedTransfer.amount} sent: the token takes a cut on transfers, so it can't pay an exact amount`
+        : `transaction ${hash} succeeded but moved nothing to ${expectedTransfer.to}`,
+    );
   }
 };
 
