@@ -1,4 +1,4 @@
-import { useAccount, useAccountComments } from '@bitsocial/bitsocial-react-hooks';
+import { useAccount, useAccountComments, useValidateComment } from '@bitsocial/bitsocial-react-hooks';
 import type { Account, ChallengeVerification, Comment, PublishCommentOptions } from '@bitsocial/bitsocial-react-hooks';
 import { useEffect, useMemo } from 'react';
 import type { Hash, Hex } from 'viem';
@@ -152,13 +152,6 @@ const readLegacyPendingTips = (): Record<string, LegacyPendingTip> => {
 const readStoredPendingTips = (): Record<string, PendingTip> => {
   const pendingTips: Record<string, PendingTip> = {};
   try {
-    // a record still in the old map counts until it has a key of its own
-    for (const [parentCid, stored] of Object.entries(readLegacyPendingTips())) {
-      const pendingTip = parseStoredTip(stored);
-      if (pendingTip) {
-        pendingTips[parentCid] = pendingTip;
-      }
-    }
     for (let index = 0; index < localStorage.length; index++) {
       const key = localStorage.key(index);
       if (!key?.startsWith(STORAGE_PREFIX)) {
@@ -172,18 +165,30 @@ const readStoredPendingTips = (): Record<string, PendingTip> => {
         pendingTips[key.substring(STORAGE_PREFIX.length)] = pendingTip;
       }
     }
+    // A record in the old map counts until it has a key of its own, and over the one under that key: the
+    // map is only there when a tab of an earlier build wrote it after this build emptied it.
+    for (const [parentCid, stored] of Object.entries(readLegacyPendingTips())) {
+      const pendingTip = parseStoredTip(stored);
+      if (pendingTip) {
+        pendingTips[parentCid] = pendingTip;
+      }
+    }
   } catch {}
   return pendingTips;
 };
 
-// Takes one tip out of the old map, or every tip once each has a key of its own. The map is rewritten as a
+// Takes one tip out of the old map, or moves every tip of it to a key of its own. The map is rewritten as a
 // whole, which is why it was replaced; a failure leaves it as it was, and it is read until it is gone.
+// A map found here was written by a tab that still runs a build from before, after this build emptied it:
+// such a tab writes only the tips it has just changed, a transfer it signed among them. So its records are
+// the newer ones and replace the copies under their own keys. Left as they were, the tip would look unsent
+// here and be signed and paid a second time.
 const dropLegacyPendingTip = (parentCid?: string) => {
   try {
     const legacy = readLegacyPendingTips();
     if (parentCid === undefined) {
       for (const [legacyCid, stored] of Object.entries(legacy)) {
-        if (localStorage.getItem(`${STORAGE_PREFIX}${legacyCid}`) === null && parseStoredTip(stored)) {
+        if (parseStoredTip(stored)) {
           localStorage.setItem(`${STORAGE_PREFIX}${legacyCid}`, JSON.stringify(migratePendingTip(stored)));
         }
       }
@@ -207,6 +212,8 @@ interface TipState {
   mined: Record<string, boolean | undefined>;
   // its tip is mined but one of its fees reverted, so that fee can be sent again
   feeFailed: Record<string, boolean | undefined>;
+  // its tip transaction was mined and failed: there is nothing to claim, and its nonces are spent
+  tipFailed: Record<string, boolean | undefined>;
   // how many confirmations its transfers were waited for, when `mined` was set
   minedDepth: Record<string, number | undefined>;
   // why no tip is offered on the comment right now, as its open form last saw it
@@ -225,6 +232,7 @@ const useTipStore = create<TipState>((setState, getState) => ({
   error: {},
   mined: {},
   feeFailed: {},
+  tipFailed: {},
   minedDepth: {},
   offerBlock: {},
   accepted: {},
@@ -248,6 +256,10 @@ if (typeof window !== 'undefined') {
   window.addEventListener('storage', (event) => {
     if (event.key === CLAIMS_STORAGE_KEY) {
       useTipStore.setState({ publishedClaims: readPublishedClaims() });
+    }
+    // a tab of an earlier build wrote the old map again
+    if (event.key === LEGACY_STORAGE_KEY && event.newValue !== null) {
+      dropLegacyPendingTip();
     }
     // a null key is the whole storage being cleared
     if (event.key === null || event.key === LEGACY_STORAGE_KEY || event.key.startsWith(STORAGE_PREFIX)) {
@@ -587,6 +599,7 @@ const settle = async (
     return;
   }
   if (outcome.type === 'tip-failed') {
+    useTipStore.setState((state) => ({ tipFailed: { ...state.tipFailed, [parentCid]: true } }));
     throw Error(`the tip transaction failed (${outcome.error}), so there is nothing to claim. Forget this tip.`);
   }
   if (outcome.type === 'fee-failed') {
@@ -857,7 +870,12 @@ const start = async (
   if (!saved) {
     throw Error("the tip could not be saved in this browser's storage, so nothing was sent");
   }
-  useTipStore.setState((state) => ({ mined: resetFlags(state.mined), feeFailed: resetFlags(state.feeFailed), accepted: resetFlags(state.accepted) }));
+  useTipStore.setState((state) => ({
+    mined: resetFlags(state.mined),
+    feeFailed: resetFlags(state.feeFailed),
+    tipFailed: resetFlags(state.tipFailed),
+    accepted: resetFlags(state.accepted),
+  }));
   // The fees the cost was checked at are signed with only while they are fresh. The user may have left the
   // confirm dialog open for minutes, and a cap from then can be below what a block asks for now: the
   // transfers would sit unmined and hold the wallet's later nonces. Signing then reads the fees again.
@@ -930,10 +948,18 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
   // record that could not be deleted, and whose published mark could not be written, is not published again.
   const { accountComments } = useAccountComments(parentCid && pendingTip?.txHash ? { parentCid } : undefined);
   const recordedTxHash = pendingTip?.txHash?.toLowerCase();
-  const recorded = Boolean(
-    recordedTxHash &&
-    accountComments.some((accountComment: Comment) => getTip({ tip: accountComment.raw?.commentUpdate?.tip ?? accountComment.tip })?.txHash === recordedTxHash),
-  );
+  // The record is read from the community's signed update and from nowhere else, and the reply is validated
+  // before it is believed: its cid, the author's signature and the community's signature on the update. An
+  // update a peer made up would otherwise hold back the real claim and show the tip as accepted.
+  const recordedReply: Comment | undefined = recordedTxHash
+    ? accountComments.find((accountComment: Comment) => {
+        const update = accountComment.raw?.commentUpdate;
+        const signedPropertyNames: unknown = update?.signature?.signedPropertyNames;
+        return Array.isArray(signedPropertyNames) && signedPropertyNames.includes('tip') && getTip({ tip: update.tip })?.txHash === recordedTxHash;
+      })
+    : undefined;
+  const { valid: recordedReplyValid } = useValidateComment(recordedReply ? { comment: recordedReply, validateReplies: false } : undefined);
+  const recorded = Boolean(recordedReply && recordedReplyValid);
   const accepted = acceptedHere || recorded;
   const publishedClaims = useTipStore((state) => state.publishedClaims);
   const otherAccount = Boolean(pendingTip?.accountId && pendingTip.accountId !== account?.id);
@@ -1081,7 +1107,9 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
         const laterNonces = Object.values(readStoredPendingTips()).flatMap((other) =>
           other.parentCid !== parentCid && other.accountId === pendingTip?.accountId && other.chainId === pendingTip?.chainId ? getNonces(other) : [],
         );
-        const discardBlock = pendingTip && !accepted ? getDiscardBlock(getNonces(pendingTip), laterNonces, mined) : undefined;
+        // mined, whether it went through or not: a reverted tip and a failed fee have spent their nonces too
+        const settled = minedOnce || feeFailed || Boolean(useTipStore.getState().tipFailed[parentCid]);
+        const discardBlock = pendingTip && !accepted ? getDiscardBlock(getNonces(pendingTip), laterNonces, settled) : undefined;
         if (discardBlock) {
           setError(parentCid, discardBlock);
           return;
@@ -1097,6 +1125,7 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
             ? {
                 mined: { ...state.mined, [parentCid]: false },
                 feeFailed: { ...state.feeFailed, [parentCid]: false },
+                tipFailed: { ...state.tipFailed, [parentCid]: false },
                 accepted: { ...state.accepted, [parentCid]: false },
                 error: { ...state.error, [parentCid]: undefined },
               }

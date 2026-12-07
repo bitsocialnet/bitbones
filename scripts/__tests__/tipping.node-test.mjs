@@ -1906,7 +1906,8 @@ test('a tip is not forgotten while a later tip of the same wallet waits behind i
   // signed at nonces 4 and 5 and not mined, with another tip signed at 6 and 7
   assert.match(getDiscardBlock([4, 5], [6, 7], false), /signed after this one/);
   assert.match(getDiscardBlock([5], [3, 6], false), /signed after this one/);
-  // mined: its nonces are used, and nothing waits for them
+  // Settled: its nonces are used, and nothing waits for them. That is so for a tip that went through and
+  // for one that was mined and reverted, or whose fee failed.
   assert.equal(getDiscardBlock([4, 5], [6, 7], true), undefined);
   // nothing signed yet, no other tip, or only earlier ones
   assert.equal(getDiscardBlock([], [6], false), undefined);

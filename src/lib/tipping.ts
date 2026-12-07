@@ -1245,9 +1245,11 @@ export const writePendingTip = <T>(
 // order of their nonces. A tip that was signed and is not mined holds its nonces, and a later tip of the
 // same wallet, signed behind it, can only be mined after it: forgetting the earlier one would leave the
 // later one waiting for a nonce nothing fills. `ownNonces` are the nonces of this tip's signed
-// transactions, `laterNonces` those of the wallet's other saved tips on the same chain.
-export const getDiscardBlock = (ownNonces: number[], laterNonces: number[], mined: boolean): string | undefined =>
-  !mined && ownNonces.length > 0 && laterNonces.some((nonce) => nonce > Math.min(...ownNonces))
+// transactions, `laterNonces` those of the wallet's other saved tips on the same chain. `settled` says its
+// transactions were all mined, whether they succeeded or not: a tip that reverted, or whose fee failed, has
+// spent its nonces like one that went through, and nothing waits for them.
+export const getDiscardBlock = (ownNonces: number[], laterNonces: number[], settled: boolean): string | undefined =>
+  !settled && ownNonces.length > 0 && laterNonces.some((nonce) => nonce > Math.min(...ownNonces))
     ? 'another tip was signed after this one and can only be mined once this one is. Continue this tip first, or forget the later tip first.'
     : undefined;
 
