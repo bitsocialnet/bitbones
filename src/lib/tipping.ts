@@ -796,25 +796,17 @@ export const getTipRecipient = async (
   if (!isPlainObject(wallets) || !keyAddress || (await getPartyValidationError(party, community))) {
     return { feeRecipientLeftOut: false };
   }
-  let feeRecipientLeftOut = false;
-  const qualifies = (key: string): boolean => {
-    const wallet = wallets[key];
-    if (getWalletProofError(wallet, keyAddress, nowSeconds)) {
-      return false;
-    }
-    const { address } = wallet as WalletProof;
-    if (includesAddress(feeRecipients, address)) {
-      feeRecipientLeftOut = true;
-      return false;
-    }
-    return !includesAddress(tipperAddresses, address);
-  };
+  const getAddress = (key: string): string => (wallets[key] as WalletProof).address;
   // code unit order, so every client picks the same wallet
-  const keys = Object.keys(wallets)
+  const proven = Object.keys(wallets)
     .sort((a, b) => (a < b ? -1 : a > b ? 1 : 0))
-    .filter(qualifies);
-  const key = keys.includes('eth') ? 'eth' : keys[0];
-  return { address: key === undefined ? undefined : (wallets[key] as WalletProof).address, feeRecipientLeftOut };
+    .filter((key) => !getWalletProofError(wallets[key], keyAddress, nowSeconds) && !includesAddress(tipperAddresses, getAddress(key)));
+  const pick = (keys: string[]): string | undefined => (keys.includes('eth') ? 'eth' : keys[0]);
+  const key = pick(proven.filter((candidate) => !includesAddress(feeRecipients, getAddress(candidate))));
+  // Said only when the fee rule changed who is paid: the wallet that would have been chosen receives a fee.
+  // A wallet that receives one and would not have been chosen anyway was not left out of anything.
+  const feeRecipientLeftOut = pick(proven) !== key;
+  return { address: key === undefined ? undefined : getAddress(key), feeRecipientLeftOut };
 };
 
 const includesAddress = (addresses: string[], address: string): boolean => addresses.some((proven) => proven.toLowerCase() === address.toLowerCase());

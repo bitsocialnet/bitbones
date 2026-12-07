@@ -684,6 +684,8 @@ test('a tip is sent to the eth entry if it verifies, otherwise to the first prov
     feeRecipientLeftOut: true,
   });
   assert.deepEqual(await getTipRecipient(party({ eth }), { feeRecipients: [eth.address] }), { address: undefined, feeRecipientLeftOut: true });
+  // a wallet that receives a fee and would not have been chosen anyway was not left out of anything: the eth entry is paid either way
+  assert.deepEqual(await getTipRecipient(party({ base, eth }), { feeRecipients: [base.address] }), { address: eth.address, feeRecipientLeftOut: false });
   // an entry that does not verify is not one that was left out for a fee
   assert.deepEqual(await getTipRecipient(party({ eth: copied, matic }), { feeRecipients: [copied.address] }), { address: matic.address, feeRecipientLeftOut: false });
   assert.deepEqual(await getTipRecipient(party({ matic, eth, arb }), { tipperAddresses: [eth.address], feeRecipients: [arb.address] }), {
