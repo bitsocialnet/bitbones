@@ -39,6 +39,7 @@ import {
   getBalance,
   getPendingNonce,
   getNonceAfter,
+  getSignedNonce,
   getTokenInfo,
   isTransactionKnown,
   isTransferDead,
@@ -1103,7 +1104,11 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
     discardTip: () => {
       if (parentCid && !otherAccount) {
         // a tip signed behind this one waits for this one's nonces
-        const getNonces = (tip: PendingTip) => getTransactions(tip).flatMap(({ raw }) => (raw ? [getSignedNonce(raw)] : []));
+        // every nonce a signed transaction uses: its own, and for a first batch the one its authorization takes
+        const getNonces = (tip: PendingTip) =>
+          getTransactions(tip).flatMap(({ raw }) =>
+            raw ? Array.from({ length: getNonceAfter(raw) - getSignedNonce(raw) }, (_, index) => getSignedNonce(raw) + index) : [],
+          );
         const laterNonces = Object.values(readStoredPendingTips()).flatMap((other) =>
           other.parentCid !== parentCid && other.accountId === pendingTip?.accountId && other.chainId === pendingTip?.chainId ? getNonces(other) : [],
         );
