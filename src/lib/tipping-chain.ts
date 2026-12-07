@@ -435,6 +435,14 @@ export const isTransactionKnown = (rpcUrl: string, hash: string): Promise<boolea
 // The nonce a signed transaction takes
 export const getSignedNonce = (raw: string): number => parseTransaction(raw as Hex).nonce ?? 0;
 
+// The nonce the sender's next transaction takes once this one is mined. A transaction that carries the
+// sender's own authorization, as the first batch of a wallet does, uses two: its own, and the one after it
+// for the authorization. A pending count does not show the second while the transaction waits to be mined.
+export const getNonceAfter = (raw: string): number => {
+  const transaction = parseTransaction(raw as Hex);
+  return (transaction.nonce ?? 0) + 1 + (transaction.authorizationList?.length ?? 0);
+};
+
 const sleep = (milliseconds: number) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 // Whether a signed transfer can never be mined: another transaction of its sender has used its nonce. An

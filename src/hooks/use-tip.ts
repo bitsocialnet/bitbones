@@ -36,7 +36,7 @@ import {
   ensureRpcChainId,
   getBalance,
   getPendingNonce,
-  getSignedNonce,
+  getNonceAfter,
   getTokenInfo,
   isTransactionKnown,
   isTransferDead,
@@ -299,7 +299,7 @@ const getNextNonce = async (rpcUrl: string, address: string, pendingTip: Pending
     pendingTip.accountId && other.accountId === pendingTip.accountId && other.chainId === pendingTip.chainId ? getTransactions(other) : [],
   );
   const seen = await Promise.all(
-    saved.map(async ({ hash, raw }) => (hash && raw && (await isTransactionKnown(rpcUrl, hash).catch(() => true)) ? getSignedNonce(raw) + 1 : 0)),
+    saved.map(async ({ hash, raw }) => (hash && raw && (await isTransactionKnown(rpcUrl, hash).catch(() => true)) ? getNonceAfter(raw) : 0)),
   );
   return Math.max(await getPendingNonce(rpcUrl, address), ...seen);
 };
