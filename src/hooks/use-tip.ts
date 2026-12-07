@@ -365,7 +365,12 @@ const broadcast = async (rpcUrl: string, address: string, parentCid: string, pen
 // `minConfirmations` is what the community asks for now, where its options are loaded. `gasFees` are the
 // fees the transfers were just simulated with, each fee's and then the tip's: a tip signed right after
 // its simulation is signed with the cap its cost was checked at.
-const settle = async (account: Account | undefined, parentCid: string, minConfirmations?: number, gasFees?: { fees: GasFees[]; tip: GasFees }): Promise<void> => {
+const settle = async (
+  account: Account | undefined,
+  parentCid: string,
+  minConfirmations?: number,
+  gasFees?: { fees: GasFees[]; tip: GasFees; readAt: number },
+): Promise<void> => {
   const { setPendingTip } = useTipStore.getState();
   const storedPendingTip = useTipStore.getState().pendingTips[parentCid];
   if (!storedPendingTip) {
@@ -377,6 +382,11 @@ const settle = async (account: Account | undefined, parentCid: string, minConfir
   const parentBinding = getParentBindingSuffix(parentCid);
   setFeeFailed(parentCid, false);
 
+  // The fees the cost was checked at are signed with only while they are fresh, as asked at each signing.
+  // The user may have left the confirm dialog open for minutes, and the send lock and the nonce read take
+  // time too: a cap from then can be below what a block asks for now, and the transfers would sit unmined
+  // and hold the wallet's later nonces. Signing then reads the fees again.
+  const getFreshGasFees = () => (gasFees && Date.now() - gasFees.readAt < maxGasFeesAgeMs ? gasFees : undefined);
   const { sendFees, sendTip } = getTipSendPlan(pendingTip);
   const sendAnyFee = sendFees.some(Boolean);
   const feesText = sendFees.filter(Boolean).length > 1 ? 'fees' : 'fee';
@@ -398,13 +408,13 @@ const settle = async (account: Account | undefined, parentCid: string, minConfir
       const fees: PendingFee[] = [];
       for (const [index, fee] of (pendingTip.fees ?? []).entries()) {
         const signed = sendFees[index]
-          ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding, nonce: nonce++, fees: gasFees?.fees[index] })
+          ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding, nonce: nonce++, fees: getFreshGasFees()?.fees[index] })
           : undefined;
         fees.push(signed ? { ...fee, txHash: signed.hash, raw: signed.raw } : fee);
       }
       const { token, to, amountOrTokenId } = pendingTip.transfer;
       const tipSigned = sendTip
-        ? await signTransfer({ rpcUrl, privateKey, token, to, amountOrTokenId: BigInt(amountOrTokenId), parentBinding, nonce, fees: gasFees?.tip })
+        ? await signTransfer({ rpcUrl, privateKey, token, to, amountOrTokenId: BigInt(amountOrTokenId), parentBinding, nonce, fees: getFreshGasFees()?.tip })
         : undefined;
       // `mined` belongs to the tip being sent. Left true from an earlier tip on this comment, it would
       // publish this tip's reply at once, before its transaction is mined, and the community would
@@ -697,11 +707,7 @@ const start = async (
     throw Error("the tip could not be saved in this browser's storage, so nothing was sent");
   }
   useTipStore.setState((state) => ({ mined: resetFlags(state.mined), feeFailed: resetFlags(state.feeFailed), accepted: resetFlags(state.accepted) }));
-  // The fees the cost was checked at are signed with only while they are fresh. The user may have left the
-  // confirm dialog open for minutes, and a cap from then can be below what a block asks for now: the
-  // transfers would sit unmined and hold the wallet's later nonces. Signing then reads the fees again.
-  const gasFees = Date.now() - simulatedAt < maxGasFeesAgeMs ? { tip: tipSimulation.fees, fees: feeSimulations.map((simulation) => simulation.fees) } : undefined;
-  await settle(account, parentCid, confirmations, gasFees);
+  await settle(account, parentCid, confirmations, { tip: tipSimulation.fees, fees: feeSimulations.map((simulation) => simulation.fees), readAt: simulatedAt });
 };
 
 // a tip's reply is published once on its own; after a failed publish it is the user's call
