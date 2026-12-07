@@ -322,14 +322,33 @@ export const signBatch = async (options: BatchOptions & { nonce: number; fees?: 
   if ('gasPrice' in fees) {
     throw Error('this chain has no EIP-1559 fees, which a batch needs');
   }
-  const transaction = { chain: null, ...buildBatch(options, account.address), nonce: options.nonce, chainId: options.chainId, ...fees };
+  const batch = buildBatch(options, account.address);
+  const transaction = { chain: null, ...batch, nonce: options.nonce, chainId: options.chainId, ...fees };
   // a wallet that is delegated already sends an ordinary transaction to itself
-  const request = options.delegate
-    ? await walletClient.prepareTransactionRequest({ ...transaction, type: 'eip7702', authorizationList: [await signBatchAuthorization(options, options.nonce)] })
-    : await walletClient.prepareTransactionRequest(transaction);
-  const raw = await walletClient.signTransaction(request);
-  if (parseTransaction(raw).chainId !== options.chainId) {
-    throw Error(`the transaction was not signed for chain id ${options.chainId}. Nothing was sent`);
+  if (!options.delegate) {
+    return toSignedTransfer(await walletClient.signTransaction(await walletClient.prepareTransactionRequest(transaction)), options.chainId);
+  }
+  // The gas is estimated here, with an authorization that is valid on the chain as it is now. The one the
+  // transaction carries names the nonce after its own, and when other transfers are signed in front of it
+  // that is not the wallet's next nonce yet: an estimate with it would run the call on a wallet without code,
+  // come out far too low, and the mined batch would run out of gas.
+  const client = getPublicClient(options.rpcUrl);
+  const currentNonce = await client.getTransactionCount({ address: account.address, blockTag: 'pending' });
+  const estimate = await client.estimateGas({ account, ...batch, authorizationList: [await signBatchAuthorization(options, currentNonce)] });
+  const request = await walletClient.prepareTransactionRequest({
+    ...transaction,
+    type: 'eip7702',
+    // a tenth on top: the transfers in front of it change what the batch reads
+    gas: (estimate * 11n) / 10n,
+    authorizationList: [await signBatchAuthorization(options, options.nonce)],
+  });
+  return toSignedTransfer(await walletClient.signTransaction(request), options.chainId);
+};
+
+// the signed transaction with its hash, refused when it was not signed for the chain it is meant for
+const toSignedTransfer = (raw: Hex, chainId: number): SignedTransfer => {
+  if (parseTransaction(raw).chainId !== chainId) {
+    throw Error(`the transaction was not signed for chain id ${chainId}. Nothing was sent`);
   }
   return { hash: keccak256(raw), raw };
 };
@@ -449,6 +468,34 @@ interface ExpectedTransfer {
 // rejection of waitForTransaction (a timeout, an RPC error) says nothing about the transaction.
 export class TransferFailedError extends Error {}
 
+// rejects when a successful receipt does not hold the expected Transfer
+const assertTransferred = (receipt: { logs: { address: string; topics: readonly Hex[]; data: Hex }[] }, hash: string, expectedTransfer: ExpectedTransfer | undefined) => {
+  if (!expectedTransfer) {
+    return;
+  }
+  // what the token's Transfer events say reached the receiver, the largest of them
+  const received = receipt.logs.flatMap((log) =>
+    log.address.toLowerCase() === expectedTransfer.token.toLowerCase() &&
+    log.topics[0] === transferTopic &&
+    // an ERC-20 Transfer has 3 topics and its amount in data; an ERC-721-shaped log (4 topics, or empty
+    // data) must be skipped, not decoded: BigInt('0x') throws and would make the wait indeterminate
+    log.topics.length === 3 &&
+    log.data !== '0x' &&
+    topicAddress(log.topics[2]) === expectedTransfer.to.toLowerCase()
+      ? [BigInt(log.data)]
+      : [],
+  );
+  if (!received.some((amount) => amount >= expectedTransfer.amount)) {
+    const most = received.reduce((largest, amount) => (amount > largest ? amount : largest), 0n);
+    // a token that takes a cut on every transfer delivers less than was sent, and sending again does the same
+    throw new TransferFailedError(
+      most > 0n
+        ? `transaction ${hash} moved ${most} base units to ${expectedTransfer.to}, short of the ${expectedTransfer.amount} sent: the token takes a cut on transfers, so it can't pay an exact amount`
+        : `transaction ${hash} succeeded but moved nothing to ${expectedTransfer.to}`,
+    );
+  }
+};
+
 // Resolves once the transaction is mined and has `confirmations`, its own block counted, and rejects if
 // it reverted. With `expectedTransfer` it also rejects when the receipt holds no such Transfer: some
 // tokens return false instead of reverting, so the transaction succeeds and nothing moves.
@@ -462,29 +509,7 @@ export const waitForTransaction = async (rpcUrl: string, hash: string, expectedT
   if (receipt.status !== 'success') {
     throw new TransferFailedError(`transaction ${hash} reverted`);
   }
-  if (expectedTransfer) {
-    // what the token's Transfer events say reached the receiver, the largest of them
-    const received = receipt.logs.flatMap((log) =>
-      log.address.toLowerCase() === expectedTransfer.token.toLowerCase() &&
-      log.topics[0] === transferTopic &&
-      // an ERC-20 Transfer has 3 topics and its amount in data; an ERC-721-shaped log (4 topics, or empty
-      // data) must be skipped, not decoded: BigInt('0x') throws and would make the wait indeterminate
-      log.topics.length === 3 &&
-      log.data !== '0x' &&
-      topicAddress(log.topics[2]) === expectedTransfer.to.toLowerCase()
-        ? [BigInt(log.data)]
-        : [],
-    );
-    if (!received.some((amount) => amount >= expectedTransfer.amount)) {
-      const most = received.reduce((largest, amount) => (amount > largest ? amount : largest), 0n);
-      // a token that takes a cut on every transfer delivers less than was sent, and sending again does the same
-      throw new TransferFailedError(
-        most > 0n
-          ? `transaction ${hash} moved ${most} base units to ${expectedTransfer.to}, short of the ${expectedTransfer.amount} sent: the token takes a cut on transfers, so it can't pay an exact amount`
-          : `transaction ${hash} succeeded but moved nothing to ${expectedTransfer.to}`,
-      );
-    }
-  }
+  assertTransferred(receipt, hash, expectedTransfer);
   if (confirmations > 1) {
     // No time limit: a community can ask for a depth that takes many minutes, and the payment is already
     // made. A wait that is cut short by a reload is picked up again by "continue".
@@ -492,6 +517,8 @@ export const waitForTransaction = async (rpcUrl: string, hash: string, expectedT
     if (deep.transactionHash.toLowerCase() !== hash.toLowerCase() || deep.status !== 'success') {
       throw new TransferFailedError(`transaction ${hash} did not stay in the chain`);
     }
+    // after a reorganization the same transaction can be mined again in another block and move nothing there
+    assertTransferred(deep, hash, expectedTransfer);
   }
 };
 
@@ -635,7 +662,10 @@ export const checkTipOnChain = async (rpcUrl: string, tip: Tip, senders: string[
         transfer !== undefined &&
         transfer.from === from &&
         transfer.to === to &&
-        (type === 'erc721' ? transfer.amountOrTokenId.toString() === tip.tokenId : transfer.amountOrTokenId === tip.amount);
+        // as numbers: a token id written with leading zeros is the same token
+        (type === 'erc721'
+          ? tip.tokenId !== undefined && /^\d+$/.test(tip.tokenId) && transfer.amountOrTokenId === BigInt(tip.tokenId)
+          : transfer.amountOrTokenId === tip.amount);
     }
     tipCheck = getFacts(tipTransaction, matchesTip);
   }
