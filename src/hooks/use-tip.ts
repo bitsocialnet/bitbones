@@ -1,4 +1,4 @@
-import { useAccount, useAccountComments, useComments, useValidateComment } from '@bitsocial/bitsocial-react-hooks';
+import { useAccount, useComment, useValidateComment } from '@bitsocial/bitsocial-react-hooks';
 import type { Account, ChallengeVerification, Comment, PublishCommentOptions } from '@bitsocial/bitsocial-react-hooks';
 import { useEffect, useMemo } from 'react';
 import type { Hash, Hex } from 'viem';
@@ -960,19 +960,22 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
   const minedOnce = useTipStore((state) => Boolean(parentCid && state.mined[parentCid]));
   const feeFailed = useTipStore((state) => Boolean(parentCid && state.feeFailed[parentCid]));
   const acceptedHere = useTipStore((state) => Boolean(parentCid && state.accepted[parentCid]));
-  // The account's own replies to the comment. One whose update carries a tip record of this transaction is
-  // this tip's reply, accepted: that is known from the community, whatever this browser's storage kept, so a
-  // record that could not be deleted, and whose published mark could not be written, is not published again.
-  const { accountComments } = useAccountComments(parentCid && pendingTip?.txHash ? { parentCid } : undefined);
+  // The replies the tipped comment's own pages hold, as the community signed them. One whose update carries
+  // a tip record of this transaction is this tip's reply, accepted: that is known from the community,
+  // whatever this browser's storage kept, so a record that could not be deleted, and whose published mark
+  // could not be written, is not published again.
+  // They are read from the tipped comment and not from the account's own comments or by their cid: the
+  // account's copy of a reply, which is also what a lookup by its cid returns, has no signed update.
   const recordedTxHash = pendingTip?.txHash?.toLowerCase();
-  // The account's own copy of a reply is kept without its signed records, so the replies are loaded with them.
-  const replyCids = recordedTxHash ? accountComments.flatMap((accountComment: Comment) => (typeof accountComment.cid === 'string' ? [accountComment.cid] : [])) : [];
-  const { comments: loadedReplies } = useComments(replyCids.length ? { commentCids: replyCids } : undefined);
+  const parentInStore: Comment | undefined = useComment(parentCid && recordedTxHash ? { commentCid: parentCid, onlyIfCached: true } : undefined);
+  const pageReplies: Comment[] = Object.values((parentInStore?.replies?.pages ?? {}) as Record<string, { comments?: Comment[] } | undefined>).flatMap(
+    (page) => page?.comments ?? [],
+  );
   // The record is read from the community's signed update and from nowhere else, and the reply is validated
   // before it is believed: its cid, the author's signature and the community's signature on the update. An
   // update a peer made up would otherwise hold back the real claim and show the tip as accepted.
   const recordedReply: Comment | undefined = recordedTxHash
-    ? loadedReplies.find((reply: Comment | undefined) => {
+    ? pageReplies.find((reply: Comment | undefined) => {
         const update = reply?.raw?.commentUpdate;
         const signedPropertyNames: unknown = update?.signature?.signedPropertyNames;
         return Array.isArray(signedPropertyNames) && signedPropertyNames.includes('tip') && getTip({ tip: update.tip })?.txHash === recordedTxHash;
