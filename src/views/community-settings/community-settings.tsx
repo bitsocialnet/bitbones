@@ -9,6 +9,7 @@ import useChallenges from '../../hooks/use-challenges';
 import { showError } from '../../hooks/use-errors';
 import ChallengeBuilder from './challenge-builder';
 import { useCommunityIdentifier } from '../../hooks/use-community-identifier';
+import { getCommunityEditable } from '../../lib/community-editable';
 
 // don't publish props that haven't changed, saves bandwidth and avoids uneditable props
 const getEditedPropsOnly = (original: Record<string, unknown>, edited: Record<string, unknown>): Record<string, unknown> => {
@@ -46,13 +47,13 @@ function CommunitySettings() {
   const { communityAddress } = useParams();
   const communityIdentifier = useCommunityIdentifier(communityAddress);
   const community = useCommunity(communityIdentifier ? { community: communityIdentifier } : undefined);
+  const editable = useMemo(() => getCommunityEditable(community), [community]);
   const communityEditable = {
-    ...community.editable,
+    ...editable,
     // could be useful to show public community.challenges data if private community.settings.challenges isn't defined
     challenges: !community?.settings ? community?.challenges : undefined,
   };
-  // eslint-disable-next-line
-  const communityJson = useMemo(() => stringify(community.editable), [community]);
+  const communityJson = useMemo(() => stringify(editable), [editable]);
 
   const [text, setText] = useState('');
   const editedCommunity: Record<string, unknown> = tryJsonParse(text) || {};

@@ -50,7 +50,7 @@ const pkcRpcSettings: PkcRpcSettings = {
           label: 'Addresses',
           default: '',
           description: 'Comma separated list of author addresses to be blacklisted.',
-          placeholder: 'address1.eth,address2.eth,address3.eth',
+          placeholder: 'address1.bso,address2.bso,address3.bso',
         },
         {
           option: 'urls',
@@ -71,7 +71,7 @@ const pkcRpcSettings: PkcRpcSettings = {
           label: 'Addresses',
           default: '',
           description: 'Comma separated list of author addresses to be whitelisted.',
-          placeholder: 'address1.eth,address2.eth,address3.eth',
+          placeholder: 'address1.bso,address2.bso,address3.bso',
         },
         {
           option: 'urls',
@@ -131,7 +131,7 @@ const pkcRpcSettings: PkcRpcSettings = {
           label: 'Matches',
           default: '[]',
           description: 'JSON array of property name and regex pattern pairs to match against the publication.',
-          placeholder: '[{"propertyName":"author.address","regexp":"\\.eth$"},{"propertyName":"content","regexp":"badword1|badword2|badword3"}]',
+          placeholder: '[{"propertyName":"author.address","regexp":"\\.bso$"},{"propertyName":"content","regexp":"badword1|badword2|badword3"}]',
         },
         {
           option: 'error',
@@ -152,7 +152,7 @@ const pkcRpcSettings: PkcRpcSettings = {
           label: 'Description',
           default: 'Match publication properties against regex patterns.',
           description: 'Custom description for the challenge that explains what patterns are being matched.',
-          placeholder: 'Authors must have .eth addresses',
+          placeholder: 'Authors must have .bso addresses',
         },
       ],
       type: 'text/plain',
