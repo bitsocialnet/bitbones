@@ -347,6 +347,23 @@ const signBatchAuthorization = (options: BatchOptions, nonce: number) =>
 // change what the batch reads. The cost shown and checked against the balance uses the same limit.
 const withBatchMargin = (estimate: bigint): bigint => (estimate * 11n) / 10n;
 
+// Whether the wallet's transactions have to be sent one at a time, each mined before the next is sent. A
+// node's transaction pool takes only one transaction in flight from an account that is delegated, and from
+// one whose delegation is on its way in a transaction's authorization: a second is refused until the first is
+// mined. `raws` are the signed transactions about to be sent.
+export const sendsOneAtATime = async (rpcUrl: string, owner: string, raws: string[]): Promise<boolean> => {
+  if (raws.some((raw) => (parseTransaction(raw as Hex).authorizationList?.length ?? 0) > 0)) {
+    return true;
+  }
+  const code = await getPublicClient(rpcUrl).getCode({ address: owner as Address });
+  return Boolean(code && code !== '0x');
+};
+
+// resolves once the transaction is in a block, whether it succeeded or not
+export const waitUntilMined = async (rpcUrl: string, hash: string): Promise<void> => {
+  await getPublicClient(rpcUrl).waitForTransactionReceipt({ hash: hash as Hash });
+};
+
 // What sending the batch would cost, without sending it. Rejects where the chain has no EIP-7702, the
 // token rejects a transfer, or the batch contract rejects the call: the caller then sends the transfers apart.
 export const simulateBatch = async (options: BatchOptions): Promise<{ gas: bigint; gasPrice: bigint; fees: GasFees }> => {

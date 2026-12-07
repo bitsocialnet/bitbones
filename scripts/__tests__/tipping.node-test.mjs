@@ -65,6 +65,7 @@ import {
   getSignedNonce,
   isTransferDead,
   batchImplementation,
+  sendsOneAtATime,
   signBatch,
   signTransfer,
   simulateTransfer,
@@ -1530,6 +1531,9 @@ test('a tip and its token fees are signed as one transaction the wallet sends to
     const later = parseTransaction((await signBatch({ ...options, delegate: false })).raw);
     assert.equal(later.type, 'eip1559');
     assert.equal(later.authorizationList, undefined);
+    // A transaction that carries the wallet's authorization puts a delegation on its way, and a node then
+    // takes one transaction in flight from the wallet: they are sent one at a time, without asking the chain.
+    assert.equal(await sendsOneAtATime('http://127.0.0.1:1', wallet, [first.raw]), true);
     // the first batch uses two nonces, its own and the authorization's, and a later one uses one
     assert.equal(getNonceAfter(first.raw), 9);
     assert.equal(getNonceAfter((await signBatch({ ...options, delegate: false })).raw), 8);
