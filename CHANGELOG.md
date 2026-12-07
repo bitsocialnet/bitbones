@@ -1,3 +1,29 @@
+# [0.4.0](https://github.com/bitsocialnet/bitbones/compare/v0.3.0...v0.4.0) (2026-12-07)
+
+
+### Tipping changes to know
+
+* Tips follow BSIP-24, so communities running the current tipping challenge with fees accept them. The confirm dialog lists each fee with its recipient, and a tip is shown as verified only when its fees check out too. Tip replies in the earlier format, with a single `fee`, are no longer shown. A tip saved as pending by 0.3.0 is converted when it is read ([#61](https://github.com/bitsocialnet/bitbones/pull/61)).
+* An ERC-20 or ERC-721 tip and its ERC-20 fees go out as one transaction. The first such tip makes the in-app wallet an EIP-7702 delegated account (Simple7702Account), and it stays one. Where batching is not available, the tip and its fees are sent separately ([#63](https://github.com/bitsocialnet/bitbones/pull/63)).
+* An owned community's settings load after a reload again, by name or by public key, so the 0.3.0 advice to open them by public key no longer applies ([#58](https://github.com/bitsocialnet/bitbones/issues/58)).
+
+
+### Bug Fixes
+
+* **community settings:** show an owned community's settings after a reload ([#68](https://github.com/bitsocialnet/bitbones/issues/68)) ([dd59429](https://github.com/bitsocialnet/bitbones/commit/dd594298fd30a743cc07f83ae7d85b5dea3e8385)), closes [#58](https://github.com/bitsocialnet/bitbones/issues/58) [#56](https://github.com/bitsocialnet/bitbones/issues/56)
+* **submit:** open the submit form before the account has loaded ([#64](https://github.com/bitsocialnet/bitbones/issues/64)) ([c8c4096](https://github.com/bitsocialnet/bitbones/commit/c8c40967fd7ffa0addd0b65d6631ab635bde3831))
+* **tipping:** close the account-edit races and the smaller gaps left from the tipping review ([#62](https://github.com/bitsocialnet/bitbones/issues/62)) ([f1fe5d5](https://github.com/bitsocialnet/bitbones/commit/f1fe5d5c2fed9db2a1aefa5099340c1c5ed82eb2))
+* **tipping:** close the rest of the gaps from the tipping review ([#65](https://github.com/bitsocialnet/bitbones/issues/65)) ([edb54b2](https://github.com/bitsocialnet/bitbones/commit/edb54b26f45d1be7d8dd3c10671cbd12e988fbe8)), closes [#42](https://github.com/bitsocialnet/bitbones/issues/42)
+* **tipping:** follow BSIP-24 for the token list, the claim, fees and verification ([#61](https://github.com/bitsocialnet/bitbones/issues/61)) ([b9e895c](https://github.com/bitsocialnet/bitbones/commit/b9e895c1f87cebc3c84bec4ce6ec0d3b516461d2)), closes [#60](https://github.com/bitsocialnet/bitbones/issues/60)
+* **tipping:** show the tipper their own tip after a reload ([#66](https://github.com/bitsocialnet/bitbones/issues/66)) ([b5f0ab8](https://github.com/bitsocialnet/bitbones/commit/b5f0ab821d92e5eaca150c50401ff0293ce71006))
+
+
+### Features
+
+* **tipping:** send a token tip and its token fees as one transaction ([#63](https://github.com/bitsocialnet/bitbones/issues/63)) ([8d2e53b](https://github.com/bitsocialnet/bitbones/commit/8d2e53b530d3f51c1c8654f1147c875939544d6d)), closes [#29](https://github.com/bitsocialnet/bitbones/issues/29)
+
+
+
 # [0.3.0](https://github.com/bitsocialnet/bitbones/compare/v0.2.0...v0.3.0) (2026-12-05)
 
 
