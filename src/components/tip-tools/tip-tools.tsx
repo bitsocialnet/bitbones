@@ -439,6 +439,7 @@ export const TipTotals = ({ comment, replies, updatedReplies }: TipTotalsProps) 
 
 interface TipFormProps {
   comment: Comment;
+  updatedComment?: Comment;
   config: TippingConfig;
   tokens: TipToken[];
 }
@@ -568,9 +569,9 @@ const LoadedTipInputs = ({ tokens, busy, sendTip }: TipInputsProps) => {
 
 // The form, and the state of a tip already under way. A tip that was sent but whose reply is not
 // accepted yet is listed with a way to continue, since its transfer can't be taken back.
-const TipForm = ({ comment, config, tokens }: TipFormProps) => {
+const TipForm = ({ comment, updatedComment, config, tokens }: TipFormProps) => {
   // why no tip is offered on this comment: the community would refuse the reply, or never show its tip
-  const offerBlock = useTipOfferBlock(comment, config.community);
+  const offerBlock = useTipOfferBlock(comment, updatedComment, config.community);
   const { pendingTip, status, error, mined, feeFailed, accepted, claimPublished, otherAccount, sendTip, resumeTip, resendFee, discardTip } = useTip(
     comment,
     config,
@@ -683,13 +684,15 @@ const TipRecovery = ({ comment }: TipRecoveryProps) => {
 
 interface TipToolsProps {
   comment?: Comment;
+  // the live version of the comment, where one has arrived: what says whether it was removed since it loaded
+  updatedComment?: Comment;
   config?: TippingConfig;
 }
 
 // The tip action of a comment. Renders nothing unless the community publishes tipping/v1 options
 // and the comment's author published a wallet. Meant to sit in a wrapping
 // flex row: the form takes a line of its own below the button.
-function TipTools({ comment, config }: TipToolsProps) {
+function TipTools({ comment, updatedComment, config }: TipToolsProps) {
   const [isOpen, setIsOpen] = useState(false);
   // a tip of this comment whose reply is not accepted yet keeps the form on screen
   const hasPendingTip = useHasPendingTip(comment?.cid);
@@ -712,7 +715,7 @@ function TipTools({ comment, config }: TipToolsProps) {
           tip
         </button>
       )}
-      {(isOpen || hasPendingTip) && <TipForm comment={comment} config={config} tokens={tokens} />}
+      {(isOpen || hasPendingTip) && <TipForm comment={comment} updatedComment={updatedComment} config={config} tokens={tokens} />}
     </>
   );
 }

@@ -100,7 +100,10 @@ export const isInAppWalletProven = (account: Account | undefined): boolean => {
 // A tip's sender must be an address the tipper has proven, and tips are sent from the in-app wallet,
 // so this makes sure the account publishes a valid proof of it. Which author.wallets key it sits
 // under does not matter. Resolves to the in-app wallet address.
-export const ensureInAppWallet = async (account: Account | undefined): Promise<string> => {
+export const ensureInAppWallet = async (callerAccount: Account | undefined): Promise<string> => {
+  // The account as it is now, not the caller's copy, which can be from before a confirm dialog: a wallet the
+  // user saved in the meantime decides which key is free, and must not be replaced by this one.
+  const account = getCurrentAccount(callerAccount?.id) ?? callerAccount;
   const inAppWallet = getInAppWallet(account);
   if (!account || !inAppWallet) {
     throw Error('this account has no in-app wallet');

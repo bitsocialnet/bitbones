@@ -15,6 +15,13 @@ export const useTipCommunity = (communityAddress: string | undefined): Community
   return community?.updatedAt ? community : undefined;
 };
 
+// whether the community's record could not be loaded at all, so a tip of it can't be checked
+export const useTipCommunityFailed = (communityAddress: string | undefined): boolean => {
+  const communityIdentifier = useCommunityIdentifier(communityAddress);
+  const community: Community | undefined = useCommunity(communityIdentifier ? { community: communityIdentifier } : undefined);
+  return community?.state === 'failed' && !community.updatedAt;
+};
+
 // the tipping/v1 options a community publishes, or undefined when it accepts no tips
 const useTippingConfig = (communityAddress: string | undefined): TippingConfig | undefined => {
   const communityIdentifier = useCommunityIdentifier(communityAddress);
