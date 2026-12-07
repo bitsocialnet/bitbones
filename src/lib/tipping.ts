@@ -1179,6 +1179,8 @@ export interface PendingTipFlow<T extends TipSendProgress> {
   mined: Record<string, boolean | undefined>;
   // its tip is mined but one of its fees reverted
   feeFailed: Record<string, boolean | undefined>;
+  // its tip transaction was mined and failed
+  tipFailed?: Record<string, boolean | undefined>;
 }
 
 // The flow after another tab saved or cleared tips: the stored tips are now the tips, and what was
@@ -1195,6 +1197,10 @@ export const getFlowAfterStorageChange = <T extends TipSendProgress>(flow: Pendi
       parentCid,
       stored[parentCid] !== undefined && getFeeHashes(stored[parentCid]) === getFeeHashes(flow.pendingTips[parentCid]) && feeFailed,
     ]),
+  ),
+  // a tip another tab put in its place did not fail: its nonces may still be waited for
+  tipFailed: Object.fromEntries(
+    Object.entries(flow.tipFailed ?? {}).map(([parentCid, tipFailed]) => [parentCid, isSameTip(stored[parentCid], flow.pendingTips[parentCid]) && tipFailed]),
   ),
 });
 
@@ -1241,7 +1247,9 @@ export const writePendingTip = <T>(
 // transactions were all mined, whether they succeeded or not: a tip that reverted, or whose fee failed, has
 // spent its nonces like one that went through, and nothing waits for them.
 export const getDiscardBlock = (ownNonces: number[], laterNonces: number[], settled: boolean): string | undefined =>
-  !settled && ownNonces.length > 0 && laterNonces.some((nonce) => nonce > Math.min(...ownNonces))
+  // Behind every one of its nonces. A tip that shares a nonce with this one was signed in its place, when this
+  // one's transactions never reached the RPC: only one of the two can be mined, and neither waits for the other.
+  !settled && ownNonces.length > 0 && laterNonces.some((nonce) => nonce > Math.max(...ownNonces))
     ? 'another tip was signed after this one and can only be mined once this one is. Continue this tip first, or forget the later tip first.'
     : undefined;
 

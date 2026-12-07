@@ -1862,6 +1862,10 @@ test("another tab replacing a failed fee clears this tab's failed-fee state", ()
   assert.equal(getFlowAfterStorageChange(flow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn1' }] } }).feeFailed.parent, true);
   // the tip is gone from storage
   assert.equal(getFlowAfterStorageChange(flow, {}).feeFailed.parent, false);
+  // a failed tip that another tab replaced did not fail: the new one's nonces may still be waited for
+  const failedFlow = { ...flow, tipFailed: { parent: true } };
+  assert.equal(getFlowAfterStorageChange(failedFlow, { parent: { txHash: 'other', fees: [{ txHash: 'fee1' }, { txHash: 'burn1' }] } }).tipFailed.parent, false);
+  assert.equal(getFlowAfterStorageChange(failedFlow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn1' }] } }).tipFailed.parent, true);
   // "mined" is of every transaction of the tip: with a fee replaced, the new one was not seen mined here
   const minedFlow = { ...flow, mined: { parent: true }, feeFailed: { parent: false } };
   assert.equal(getFlowAfterStorageChange(minedFlow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn2' }] } }).mined.parent, false);
@@ -1908,6 +1912,11 @@ test('a tip is not forgotten while a later tip of the same wallet waits behind i
   // signed at nonces 4 and 5 and not mined, with another tip signed at 6 and 7
   assert.match(getDiscardBlock([4, 5], [6, 7], false), /signed after this one/);
   assert.match(getDiscardBlock([5], [3, 6], false), /signed after this one/);
+  // Two tips signed at the same nonces, the second in place of a first that never reached the RPC: neither
+  // is behind the other, so either can be forgotten
+  assert.equal(getDiscardBlock([5, 6], [5, 6], false), undefined);
+  assert.equal(getDiscardBlock([5, 6], [6], false), undefined);
+  assert.match(getDiscardBlock([5, 6], [6, 7], false), /signed after this one/);
   // Settled: its nonces are used, and nothing waits for them. That is so for a tip that went through and
   // for one that was mined and reverted, or whose fee failed.
   assert.equal(getDiscardBlock([4, 5], [6, 7], true), undefined);
