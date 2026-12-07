@@ -246,13 +246,21 @@ const batchAbi = [
   },
 ] as const;
 
+// The chains a wallet without code is delegated on: those known to take an EIP-7702 transaction, with the
+// batch contract checked to be there. Ethereum, Sepolia, and the id local development chains use. The
+// contract's code alone does not say it: it is also deployed on chains that have no EIP-7702, where a node
+// ignores the authorization in a gas estimate, the estimate passes, and the signed transaction is then
+// refused for its type with the tip already saved as a batch.
+const delegationChainIds: readonly number[] = [1, 11155111, 31337];
+
 // the code of an account that has delegated to a contract: 0xef0100 and the contract's address
 const delegationPrefix = '0xef0100';
 
 // Whether the wallet can send a batch on this chain, and whether it still has to delegate to do so:
 // - 'delegated': its code is the batch contract's already;
 // - 'plain': it has no code, and the batch transaction carries the authorization that delegates it;
-// - undefined: the batch contract is not on this chain, or the wallet runs other code, which is left alone.
+// - undefined: the batch contract is not on this chain, the wallet runs other code, which is left alone, or
+//   the wallet has no code and the chain is not one it is delegated on.
 export const getBatchSupport = async (rpcUrl: string, chainId: number, owner: string): Promise<'delegated' | 'plain' | undefined> => {
   await ensureRpcChainId(rpcUrl, chainId);
   const client = getPublicClient(rpcUrl);
@@ -261,7 +269,7 @@ export const getBatchSupport = async (rpcUrl: string, chainId: number, owner: st
     return undefined;
   }
   if (!ownerCode || ownerCode === '0x') {
-    return 'plain';
+    return delegationChainIds.includes(chainId) ? 'plain' : undefined;
   }
   return ownerCode.toLowerCase() === `${delegationPrefix}${batchImplementation.substring(2).toLowerCase()}` ? 'delegated' : undefined;
 };
