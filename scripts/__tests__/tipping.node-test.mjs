@@ -11,6 +11,7 @@ import {
   getEthPrivateKeyFromSignerPrivateKey,
   getKeyAddressFromPublicKey,
   getOwedFees,
+  getDiscardBlock,
   getInvalidWalletKey,
   getTipOfferBlock,
   getTipRecipient,
@@ -883,10 +884,39 @@ const fail = (error) => {
   throw error;
 };
 
-const startChain = async ({ known = [], sendError, latestNonce = 0, callError, lookupError, receipt, receiptError, transaction, head } = {}) => {
+const simulatedBlock = {
+  number: '0x11',
+  hash: `0x${'33'.repeat(32)}`,
+  parentHash: `0x${'11'.repeat(32)}`,
+  timestamp: '0x2',
+  baseFeePerGas: '0x3b9aca00',
+  gasLimit: '0x1c9c380',
+  gasUsed: '0x1',
+  transactions: [],
+  uncles: [],
+  difficulty: '0x0',
+  nonce: '0x0000000000000000',
+  miner: `0x${'00'.repeat(20)}`,
+};
+
+const startChain = async ({
+  known = [],
+  sendError,
+  latestNonce = 0,
+  callError,
+  lookupError,
+  receipt,
+  receiptError,
+  transaction,
+  head,
+  simulation,
+  callResult = 6,
+} = {}) => {
   const sent = [];
   const handlers = {
     eth_chainId: () => '0xaa36a7',
+    // one simulated block holding one call, served only where a test sets its outcome
+    ...(simulation !== undefined && { eth_simulateV1: () => [{ ...simulatedBlock, calls: [simulation] }] }),
     // the chain's head, served only where a test sets one
     ...(head !== undefined && { eth_blockNumber: () => `0x${head.toString(16)}` }),
     eth_getBlockByNumber: () => ({
@@ -906,12 +936,12 @@ const startChain = async ({ known = [], sendError, latestNonce = 0, callError, l
     eth_maxPriorityFeePerGas: () => '0x3b9aca00',
     eth_gasPrice: () => '0x77359400',
     eth_estimateGas: () => '0x6000',
-    // every contract read answers with the number 6, which is a valid decimals() and not a valid symbol()
+    // every contract read answers with one number: 6 unless a test sets it, which is a valid decimals() and not a valid symbol()
     eth_call: () => {
       if (callError) {
         throw callError;
       }
-      return `0x${'0'.repeat(63)}6`;
+      return `0x${callResult.toString(16).padStart(64, '0')}`;
     },
     eth_getTransactionCount: ({ params }) => (params[1] === 'latest' ? `0x${latestNonce.toString(16)}` : '0x0'),
     eth_getTransactionReceipt: ({ params }) => {
@@ -1840,26 +1870,113 @@ test("another tab replacing a failed fee clears this tab's failed-fee state", ()
   assert.equal(getFlowAfterStorageChange(flow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn1' }] } }).feeFailed.parent, true);
   // the tip is gone from storage
   assert.equal(getFlowAfterStorageChange(flow, {}).feeFailed.parent, false);
+  // a failed tip that another tab replaced did not fail: the new one's nonces may still be waited for
+  const failedFlow = { ...flow, tipFailed: { parent: true } };
+  assert.equal(getFlowAfterStorageChange(failedFlow, { parent: { txHash: 'other', fees: [{ txHash: 'fee1' }, { txHash: 'burn1' }] } }).tipFailed.parent, false);
+  assert.equal(getFlowAfterStorageChange(failedFlow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn1' }] } }).tipFailed.parent, true);
   // "mined" is of every transaction of the tip: with a fee replaced, the new one was not seen mined here
   const minedFlow = { ...flow, mined: { parent: true }, feeFailed: { parent: false } };
   assert.equal(getFlowAfterStorageChange(minedFlow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn2' }] } }).mined.parent, false);
   assert.equal(getFlowAfterStorageChange(minedFlow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn1' }] } }).mined.parent, true);
 });
 
-test('a record the storage would not delete is not cleared from memory', () => {
+test('each pending tip is stored under its own key, and a record the storage would not delete is not cleared from memory', () => {
   const record = { txHash: 'tip' };
-  const storage = {
-    stored: JSON.stringify({ parent: record }),
+  const items = new Map();
+  const storage = { setItem: (key, value) => items.set(key, value), removeItem: (key) => items.delete(key) };
+  // saving one comment's tip writes that comment's entry and no other
+  items.set('tip:other', 'untouched');
+  const saved = writePendingTip(storage, 'tip:', {}, { other: { txHash: 'x' } }, 'parent', record);
+  assert.deepEqual(saved, { pendingTips: { other: { txHash: 'x' }, parent: record }, saved: true });
+  assert.deepEqual(
+    [...items],
+    [
+      ['tip:other', 'untouched'],
+      ['tip:parent', JSON.stringify(record)],
+    ],
+  );
+  // clearing it removes that entry alone
+  const cleared = writePendingTip(storage, 'tip:', saved.pendingTips, saved.pendingTips, 'parent', undefined);
+  assert.deepEqual(cleared, { pendingTips: { other: { txHash: 'x' } }, saved: true });
+  assert.deepEqual([...items], [['tip:other', 'untouched']]);
+
+  const refusing = {
     setItem() {
       throw Error('QuotaExceededError');
     },
+    removeItem() {
+      throw Error('SecurityError');
+    },
   };
-  const cleared = writePendingTip(storage, 'tips', { parent: record }, { parent: record }, 'parent', undefined);
-  assert.equal(cleared.saved, false);
+  const kept = writePendingTip(refusing, 'tip:', { parent: record }, { parent: record }, 'parent', undefined);
+  assert.equal(kept.saved, false);
   // the stored record comes back on reload, so the screen must still show it
-  assert.deepEqual(cleared.pendingTips, { parent: record });
+  assert.deepEqual(kept.pendingTips, { parent: record });
   // a tip that could not be saved is not held either
-  assert.deepEqual(writePendingTip(storage, 'tips', {}, {}, 'parent', record).pendingTips, {});
+  assert.deepEqual(writePendingTip(refusing, 'tip:', {}, {}, 'parent', record).pendingTips, {});
+});
+
+test('a tip is not forgotten while a later tip of the same wallet waits behind its nonces', () => {
+  // signed at nonces 4 and 5 and not mined, with another tip signed at 6 and 7
+  assert.match(getDiscardBlock([4, 5], [[6, 7]], false), /signed after this one/);
+  assert.match(getDiscardBlock([5], [[3], [6]], false), /signed after this one/);
+  // A nonce another saved tip holds as well was signed for twice, when one of the two never reached the RPC:
+  // whichever is mined there fills it, and nothing waits for this tip at that nonce.
+  assert.equal(getDiscardBlock([5, 6], [[5, 6]], false), undefined);
+  assert.equal(getDiscardBlock([4], [[4, 5]], false), undefined);
+  assert.equal(getDiscardBlock([4], [[4, 5], [6]], false), undefined);
+  // A nonce only this tip holds, below one of a later tip: the send stopped after the first transaction was
+  // taken, the next tip went on from there, and only this tip's signed copy can fill that nonce again.
+  assert.match(getDiscardBlock([5, 6], [[6, 7]], false), /signed after this one/);
+  assert.match(getDiscardBlock([5, 6], [[6]], false), /signed after this one/);
+  // Settled: its nonces are used, and nothing waits for them. That is so for a tip that went through and
+  // for one that was mined and reverted, or whose fee failed.
+  assert.equal(getDiscardBlock([4, 5], [[6, 7]], true), undefined);
+  // nothing signed yet, no other tip, or only earlier ones
+  assert.equal(getDiscardBlock([], [[6]], false), undefined);
+  assert.equal(getDiscardBlock([4, 5], [], false), undefined);
+  assert.equal(getDiscardBlock([4, 5], [[2, 3]], false), undefined);
+});
+
+test('a token that would deliver less than is sent is refused before anything is sent', async () => {
+  const privateKey = `0x${'02'.repeat(32)}`;
+  const sender = privateKeyToAccount(privateKey).address;
+  const to = '0x5555555555555555555555555555555555555555';
+  const token = { chainId: 11155111, type: 'erc20', address: usdc.toLowerCase() };
+  const pad = (address) => `0x${'0'.repeat(24)}${address.slice(2).toLowerCase()}`;
+  const topic = '0xddf252ad1be2c89b69c2b068fc378daa952ba7f163c4a11628f55a4df523b3ef';
+  const transferLog = (amount, receiver = to) => ({
+    address: token.address,
+    topics: [topic, pad(sender), pad(receiver)],
+    data: `0x${amount.toString(16).padStart(64, '0')}`,
+    blockHash: `0x${'11'.repeat(32)}`,
+    blockNumber: '0x10',
+    transactionHash: `0x${'cd'.repeat(32)}`,
+    transactionIndex: '0x0',
+    logIndex: '0x0',
+    removed: false,
+  });
+  const simulate = async (simulation, recipient = to) => {
+    // the token's transfer() answers true
+    const chain = await startChain({ simulation, callResult: 1 });
+    try {
+      return await simulateTransfer({ rpcUrl: chain.url, privateKey, token, to: recipient, amountOrTokenId: 100n, parentBinding: getParentBindingSuffix('QmParent') });
+    } finally {
+      await chain.close();
+    }
+  };
+  const call = (logs, status = '0x1') => ({ status, returnData: '0x', gasUsed: '0x1', logs });
+  // the full amount arrives: the transfer is priced as usual
+  assert.equal((await simulate(call([transferLog(100)]))).gas, 0x6000n);
+  // a cut of 10%: named with both amounts, and nothing is signed
+  await assert.rejects(simulate(call([transferLog(90)])), /would deliver 90 base units of the 100 sent/);
+  // where it can't be told, the transfer goes on and its receipt is checked after mining: an RPC without
+  // eth_simulateV1, a simulated call that fails, and one that emits no transfer to the receiver
+  assert.equal((await simulate(undefined)).gas, 0x6000n);
+  assert.equal((await simulate(call([transferLog(90)], '0x0'))).gas, 0x6000n);
+  assert.equal((await simulate(call([transferLog(90, sender)]))).gas, 0x6000n);
+  // a burned fee is not a transfer to a receiver
+  assert.equal((await simulate(call([transferLog(90, zeroAddress)]), zeroAddress)).gas, 0x6000n);
 });
 
 test('a wait for receipts that ended after another tab replaced the fee changes nothing', () => {

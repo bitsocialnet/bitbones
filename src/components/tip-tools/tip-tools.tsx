@@ -137,7 +137,10 @@ const VerifiedTipLine = ({ comment, rivals }: VerifiedTipLineProps) => {
   const parent: Comment = useComment({ commentCid: comment.parentCid, onlyIfCached: true });
   // the account's own reply comes without its signed records, and is read from the tipped comment's pages
   const signedComment = withSignedRecords(comment, parent);
-  const verification = use(useTipVerification(community ? signedComment : undefined, parent, community, rivals));
+  // The replies that name one of its transactions are replies to the same comment, and are read the same
+  // way: one left without its records could not verify, and this tip would then show as the only one.
+  const signedRivals = rivals?.flatMap((rival) => withSignedRecords(rival, parent) ?? []);
+  const verification = use(useTipVerification(community ? signedComment : undefined, parent, community, signedRivals));
   if (!verification) {
     return null;
   }
@@ -594,7 +597,7 @@ const TipForm = ({ comment, updatedComment, config, tokens }: TipFormProps) => {
           : 'forget this tip? its transfer was signed and may already have been sent, and stays sent if it was. Only the reply that claims it is dropped.',
       )
     ) {
-      discardTip();
+      void discardTip();
     }
   };
 
@@ -610,7 +613,10 @@ const TipForm = ({ comment, updatedComment, config, tokens }: TipFormProps) => {
               <span className={styles.dim}>started by another account: switch back to it to continue</span>
             ) : (
               <>
-                {accepted ? null : feeFailed ? (
+                {accepted ? (
+                  // the reply is there with its tip record: publishing again would send a second reply
+                  !error && <span className={styles.dim}>the community accepted the tip reply. Only this record is left to forget.</span>
+                ) : feeFailed ? (
                   <button type='button' onClick={resendFee}>
                     resend fee
                   </button>
@@ -663,7 +669,7 @@ interface TipRecoveryProps {
 // A tip that was started and whose community no longer publishes tipping/v1 options: its reply can't
 // be published, but its transaction hash stays visible and the record can be forgotten.
 const TipRecovery = ({ comment }: TipRecoveryProps) => {
-  const { pendingTip, otherAccount, discardTip } = useTip(comment, undefined);
+  const { pendingTip, error, otherAccount, discardTip } = useTip(comment, undefined);
   if (!pendingTip) {
     return null;
   }
@@ -677,12 +683,15 @@ const TipRecovery = ({ comment }: TipRecoveryProps) => {
         <button
           type='button'
           onClick={() =>
-            window.confirm('forget this tip? its transfer may already have been sent and stays sent if it was. Only the reply that claims it is dropped.') && discardTip()
+            window.confirm('forget this tip? its transfer may already have been sent and stays sent if it was. Only the reply that claims it is dropped.') &&
+            void discardTip()
           }
         >
           forget
         </button>
       )}
+      {/* why a forget was refused: nothing else in this view would say */}
+      {error && <span className={[styles.line, styles.error].join(' ')}>{error}</span>}
     </div>
   );
 };
