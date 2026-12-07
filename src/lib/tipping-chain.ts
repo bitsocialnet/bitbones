@@ -331,6 +331,34 @@ interface ExpectedTransfer {
 // rejection of waitForTransaction (a timeout, an RPC error) says nothing about the transaction.
 export class TransferFailedError extends Error {}
 
+// rejects when a successful receipt does not hold the expected Transfer
+const assertTransferred = (receipt: { logs: { address: string; topics: readonly Hex[]; data: Hex }[] }, hash: string, expectedTransfer: ExpectedTransfer | undefined) => {
+  if (!expectedTransfer) {
+    return;
+  }
+  // what the token's Transfer events say reached the receiver, the largest of them
+  const received = receipt.logs.flatMap((log) =>
+    log.address.toLowerCase() === expectedTransfer.token.toLowerCase() &&
+    log.topics[0] === transferTopic &&
+    // an ERC-20 Transfer has 3 topics and its amount in data; an ERC-721-shaped log (4 topics, or empty
+    // data) must be skipped, not decoded: BigInt('0x') throws and would make the wait indeterminate
+    log.topics.length === 3 &&
+    log.data !== '0x' &&
+    topicAddress(log.topics[2]) === expectedTransfer.to.toLowerCase()
+      ? [BigInt(log.data)]
+      : [],
+  );
+  if (!received.some((amount) => amount >= expectedTransfer.amount)) {
+    const most = received.reduce((largest, amount) => (amount > largest ? amount : largest), 0n);
+    // a token that takes a cut on every transfer delivers less than was sent, and sending again does the same
+    throw new TransferFailedError(
+      most > 0n
+        ? `transaction ${hash} moved ${most} base units to ${expectedTransfer.to}, short of the ${expectedTransfer.amount} sent: the token takes a cut on transfers, so it can't pay an exact amount`
+        : `transaction ${hash} succeeded but moved nothing to ${expectedTransfer.to}`,
+    );
+  }
+};
+
 // Resolves once the transaction is mined and has `confirmations`, its own block counted, and rejects if
 // it reverted. With `expectedTransfer` it also rejects when the receipt holds no such Transfer: some
 // tokens return false instead of reverting, so the transaction succeeds and nothing moves.
@@ -344,29 +372,7 @@ export const waitForTransaction = async (rpcUrl: string, hash: string, expectedT
   if (receipt.status !== 'success') {
     throw new TransferFailedError(`transaction ${hash} reverted`);
   }
-  if (expectedTransfer) {
-    // what the token's Transfer events say reached the receiver, the largest of them
-    const received = receipt.logs.flatMap((log) =>
-      log.address.toLowerCase() === expectedTransfer.token.toLowerCase() &&
-      log.topics[0] === transferTopic &&
-      // an ERC-20 Transfer has 3 topics and its amount in data; an ERC-721-shaped log (4 topics, or empty
-      // data) must be skipped, not decoded: BigInt('0x') throws and would make the wait indeterminate
-      log.topics.length === 3 &&
-      log.data !== '0x' &&
-      topicAddress(log.topics[2]) === expectedTransfer.to.toLowerCase()
-        ? [BigInt(log.data)]
-        : [],
-    );
-    if (!received.some((amount) => amount >= expectedTransfer.amount)) {
-      const most = received.reduce((largest, amount) => (amount > largest ? amount : largest), 0n);
-      // a token that takes a cut on every transfer delivers less than was sent, and sending again does the same
-      throw new TransferFailedError(
-        most > 0n
-          ? `transaction ${hash} moved ${most} base units to ${expectedTransfer.to}, short of the ${expectedTransfer.amount} sent: the token takes a cut on transfers, so it can't pay an exact amount`
-          : `transaction ${hash} succeeded but moved nothing to ${expectedTransfer.to}`,
-      );
-    }
-  }
+  assertTransferred(receipt, hash, expectedTransfer);
   if (confirmations > 1) {
     // No time limit: a community can ask for a depth that takes many minutes, and the payment is already
     // made. A wait that is cut short by a reload is picked up again by "continue".
@@ -374,6 +380,8 @@ export const waitForTransaction = async (rpcUrl: string, hash: string, expectedT
     if (deep.transactionHash.toLowerCase() !== hash.toLowerCase() || deep.status !== 'success') {
       throw new TransferFailedError(`transaction ${hash} did not stay in the chain`);
     }
+    // after a reorganization the same transaction can be mined again in another block and move nothing there
+    assertTransferred(deep, hash, expectedTransfer);
   }
 };
 
@@ -517,7 +525,10 @@ export const checkTipOnChain = async (rpcUrl: string, tip: Tip, senders: string[
         transfer !== undefined &&
         transfer.from === from &&
         transfer.to === to &&
-        (type === 'erc721' ? transfer.amountOrTokenId.toString() === tip.tokenId : transfer.amountOrTokenId === tip.amount);
+        // as numbers: a token id written with leading zeros is the same token
+        (type === 'erc721'
+          ? tip.tokenId !== undefined && /^\d+$/.test(tip.tokenId) && transfer.amountOrTokenId === BigInt(tip.tokenId)
+          : transfer.amountOrTokenId === tip.amount);
     }
     tipCheck = getFacts(tipTransaction, matchesTip);
   }

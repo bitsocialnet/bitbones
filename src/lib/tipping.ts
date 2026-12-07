@@ -993,19 +993,27 @@ export const getSharedTransactionClaims = <Reply extends TipClaimant>(replies: (
       claims.set(key, [...(claims.get(key) ?? []), { reply, cid: reply.cid }]);
     }
   }
-  const shared = new Map<string, Reply[]>();
+  // by cid, so a reply that shares several transactions with another is listed once, without a search per pair
+  const others = new Map<string, Map<string, Reply>>();
   for (const rivals of claims.values()) {
+    if (rivals.length < 2) {
+      continue;
+    }
     for (const { cid } of rivals) {
-      const others = shared.get(cid) ?? [];
+      const known = others.get(cid) ?? new Map<string, Reply>();
       for (const rival of rivals) {
         // a cid listed twice is one reply, not a rival of itself
-        if (rival.cid !== cid && !others.some((other) => other.cid === rival.cid)) {
-          others.push(rival.reply);
+        if (rival.cid !== cid) {
+          known.set(rival.cid, rival.reply);
         }
       }
-      if (others.length) {
-        shared.set(cid, others);
-      }
+      others.set(cid, known);
+    }
+  }
+  const shared = new Map<string, Reply[]>();
+  for (const [cid, known] of others) {
+    if (known.size) {
+      shared.set(cid, [...known.values()]);
     }
   }
   return shared;
@@ -1187,7 +1195,8 @@ export interface PendingTipFlow<T extends TipSendProgress> {
 export const getFlowAfterStorageChange = <T extends TipSendProgress>(flow: PendingTipFlow<T>, stored: Record<string, T>): PendingTipFlow<T> => ({
   pendingTips: stored,
   mined: Object.fromEntries(
-    Object.entries(flow.mined).map(([parentCid, mined]) => [parentCid, stored[parentCid]?.txHash === flow.pendingTips[parentCid]?.txHash && mined]),
+    // every transaction of the tip: a fee another tab sent again is not one this tab saw mined
+    Object.entries(flow.mined).map(([parentCid, mined]) => [parentCid, isSameTip(stored[parentCid], flow.pendingTips[parentCid]) && mined]),
   ),
   feeFailed: Object.fromEntries(
     Object.entries(flow.feeFailed).map(([parentCid, feeFailed]) => [

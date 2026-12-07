@@ -1322,6 +1322,14 @@ test('checking a tip on chain: the tip is the first transfer between the two aut
   assert.equal((await check(native, { ...nativeTip, fees: [{ recipient: recipient, txHash: hash, amount: 100n }] })).fees[0].matchesTip, false);
   await native.close();
 
+  // an NFT is matched by its token id as a number: one the record writes with leading zeros is the same token
+  const nftChain = await startChain({ receipt: { ...base, logs: [log([topic, pad(tipper), pad(recipient), uint(7)], '0x')] }, transaction });
+  const nftTip = { ...tip, type: 'erc721', amount: undefined, tokenId: '007' };
+  assert.equal((await check(nftChain, nftTip)).tip.matchesTip, true);
+  assert.equal((await check(nftChain, { ...nftTip, tokenId: '7' })).tip.matchesTip, true);
+  assert.equal((await check(nftChain, { ...nftTip, tokenId: '8' })).tip.matchesTip, false);
+  await nftChain.close();
+
   // the transaction is in block 16: with the head at 27 it is 12 blocks deep, its own block counted
   const deep = await startChain({ receipt: { ...base, logs: [transfer(100)] }, transaction, head: 27 });
   assert.equal((await check(deep, tip)).confirmations, 12);
@@ -1530,6 +1538,10 @@ test('one payment backs one tip: replies whose tips name the same transaction ar
   // replies without a tip, without a cid, missing ones, and one listed twice are skipped
   assert.equal(getSharedTransactionClaims([undefined, { cid: 'QmG', parentCid: 'QmParent' }, { ...claim('x'), cid: undefined }, claim('QmA'), claim('QmA')]).size, 0);
   assert.equal(getSharedTransactionClaims(undefined).size, 0);
+  // many replies that name one transaction are grouped without a search per pair
+  const many = getSharedTransactionClaims(Array.from({ length: 2000 }, (_, index) => claim(`Qm${index}`)));
+  assert.equal(many.size, 2000);
+  assert.equal(many.get('Qm0').length, 1999);
 
   // a reply whose live update carries another tip by now is no claim on this one
   assert.equal(sharesTransaction(claim('QmA'), claim('QmB', { hash: upper(txHash) })), true);
@@ -1760,6 +1772,10 @@ test("another tab replacing a failed fee clears this tab's failed-fee state", ()
   assert.equal(getFlowAfterStorageChange(flow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn1' }] } }).feeFailed.parent, true);
   // the tip is gone from storage
   assert.equal(getFlowAfterStorageChange(flow, {}).feeFailed.parent, false);
+  // "mined" is of every transaction of the tip: with a fee replaced, the new one was not seen mined here
+  const minedFlow = { ...flow, mined: { parent: true }, feeFailed: { parent: false } };
+  assert.equal(getFlowAfterStorageChange(minedFlow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn2' }] } }).mined.parent, false);
+  assert.equal(getFlowAfterStorageChange(minedFlow, { parent: { txHash: 'tip', fees: [{ txHash: 'fee1' }, { txHash: 'burn1' }] } }).mined.parent, true);
 });
 
 test('a record the storage would not delete is not cleared from memory', () => {
