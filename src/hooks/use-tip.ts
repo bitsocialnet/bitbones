@@ -480,7 +480,7 @@ const settle = async (
   account: Account | undefined,
   parentCid: string,
   minConfirmations?: number,
-  gasFees?: { fees: (GasFees | undefined)[]; tip: GasFees },
+  gasFees?: { fees: (GasFees | undefined)[]; tip: GasFees; readAt: number },
 ): Promise<void> => {
   const { setPendingTip } = useTipStore.getState();
   const storedPendingTip = useTipStore.getState().pendingTips[parentCid];
@@ -493,6 +493,11 @@ const settle = async (
   const parentBinding = getParentBindingSuffix(parentCid);
   setFeeFailed(parentCid, false);
 
+  // The fees the cost was checked at are signed with only while they are fresh, as asked at each signing.
+  // The user may have left the confirm dialog open for minutes, and the send lock and the nonce read take
+  // time too: a cap from then can be below what a block asks for now, and the transfers would sit unmined
+  // and hold the wallet's later nonces. Signing then reads the fees again.
+  const getFreshGasFees = () => (gasFees && Date.now() - gasFees.readAt < maxGasFeesAgeMs ? gasFees : undefined);
   const { sendFees, sendTip } = getTipSendPlan(pendingTip);
   const sendAnyFee = sendFees.some(Boolean);
   const feesText = sendFees.filter(Boolean).length > 1 ? 'fees' : 'fee';
@@ -519,7 +524,7 @@ const settle = async (
       for (const [index, fee] of (pendingTip.fees ?? []).entries()) {
         const signed =
           sendFees[index] && !isBatched(fee, index)
-            ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding, nonce: nonce++, fees: gasFees?.fees[index] })
+            ? await signTransfer({ rpcUrl, privateKey, ...getFeeTransfer(pendingTip, fee), parentBinding, nonce: nonce++, fees: getFreshGasFees()?.fees[index] })
             : undefined;
         fees.push(signed ? { ...fee, txHash: signed.hash, raw: signed.raw } : fee);
       }
@@ -538,10 +543,10 @@ const settle = async (
               parentBinding,
               delegate: batchSupport === 'plain',
               nonce,
-              fees: gasFees?.tip,
+              fees: getFreshGasFees()?.tip,
             })
           : // fees priced for a batch are not those of a single transfer
-            await signTransfer({ rpcUrl, privateKey, ...tipTransfer, parentBinding, nonce, fees: pendingTip.batch ? undefined : gasFees?.tip });
+            await signTransfer({ rpcUrl, privateKey, ...tipTransfer, parentBinding, nonce, fees: pendingTip.batch ? undefined : getFreshGasFees()?.tip });
       if (tipSigned && batchSupport) {
         // a batched fee is carried by the tip's transaction, which is the one the claim names for it
         for (const [index, fee] of fees.entries()) {
@@ -877,11 +882,7 @@ const start = async (
     tipFailed: resetFlags(state.tipFailed),
     accepted: resetFlags(state.accepted),
   }));
-  // The fees the cost was checked at are signed with only while they are fresh. The user may have left the
-  // confirm dialog open for minutes, and a cap from then can be below what a block asks for now: the
-  // transfers would sit unmined and hold the wallet's later nonces. Signing then reads the fees again.
-  const gasFees = Date.now() - simulatedAt < maxGasFeesAgeMs ? { tip: tipSimulation.fees, fees: feeSimulations.map((simulation) => simulation?.fees) } : undefined;
-  await settle(account, parentCid, confirmations, gasFees);
+  await settle(account, parentCid, confirmations, { tip: tipSimulation.fees, fees: feeSimulations.map((simulation) => simulation?.fees), readAt: simulatedAt });
 };
 
 // a tip's reply is published once on its own; after a failed publish it is the user's call

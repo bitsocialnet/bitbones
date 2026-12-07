@@ -104,6 +104,11 @@ export const ensureInAppWallet = async (callerAccount: Account | undefined): Pro
   // The account as it is now, not the caller's copy, which can be from before a confirm dialog: a wallet the
   // user saved in the meantime decides which key is free, and must not be replaced by this one.
   const account = getCurrentAccount(callerAccount?.id) ?? callerAccount;
+  // The caller goes on to sign with the key of its own copy. If the account's key was replaced meanwhile,
+  // the wallet proven here would be another one than the wallet that pays, and the tip could not be claimed.
+  if (account?.signer?.privateKey !== callerAccount?.signer?.privateKey) {
+    throw Error("this account's key was changed while the tip was prepared. Nothing was sent: start the tip again.");
+  }
   const inAppWallet = getInAppWallet(account);
   if (!account || !inAppWallet) {
     throw Error('this account has no in-app wallet');

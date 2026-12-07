@@ -235,13 +235,16 @@ const OnChainCheck = ({ comment, reply, tip, community }: Pick<TipRowProps, 'com
   // The result belongs to the record it was found for. A community can rewrite a tip in a later update, and
   // what the chain said about the earlier one says nothing about the new one.
   const tipKey = getTipResultKey(tip, String(reply.cid), String(comment.cid));
-  const [checked, setChecked] = useState<{ tipKey: string; state: OnChainState }>({ tipKey, state: { status: 'idle' } });
+  const [checked, setChecked] = useState<{ tipKey: string; request: number; state: OnChainState }>({ tipKey, request: 0, state: { status: 'idle' } });
   const state: OnChainState = checked.tipKey === tipKey ? checked.state : { status: 'idle' };
-  const setState = (next: OnChainState) => setChecked({ tipKey, state: next });
   const verify = () => {
     if (!rpcUrl) {
       return;
     }
+    const request = checked.request + 1;
+    // A check writes its result only while it is the latest one asked for: one started for an earlier
+    // record, or before "verify again", must not replace a newer check's result when it ends after it.
+    const setState = (next: OnChainState) => setChecked((current) => (current.request > request ? current : { tipKey, request, state: next }));
     setState({ status: 'checking' });
     // every transaction has to be sent by one of the tipper's proven wallets and end with the binding of the
     // tipped comment, and the tip is the first transfer to a wallet the tipped author proved
