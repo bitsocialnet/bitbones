@@ -7,6 +7,7 @@ import {
   buildTipClaim,
   formatTokenAmount,
   getParentBindingSuffix,
+  getMiningStatus,
   getOwedFees,
   getDiscardBlock,
   getTip,
@@ -473,14 +474,19 @@ const broadcast = async (rpcUrl: string, address: string, parentCid: string, pen
     address,
     transactions.flatMap(({ raw }) => raw ?? []),
   );
+  // the transactions this tip sends itself, and the fees that ride in the tip's one
+  const total = transactions.filter(({ hash, raw }) => hash && raw).length;
+  const batchedFees = (pendingTip.fees ?? []).filter((fee) => !fee.raw && fee.txHash !== undefined && fee.txHash === pendingTip.txHash).length;
+  let sent = 0;
   let position = 0;
   try {
     for (; position < transactions.length; position++) {
       const { hash, raw, what } = transactions[position];
       if (hash && raw) {
         await ensureBroadcast(rpcUrl, { hash: hash as Hash, raw: raw as Hex });
+        sent += 1;
         if (oneAtATime) {
-          setStatus(parentCid, `waiting for the ${what} to be mined: this wallet is a delegated account and sends one transaction at a time...`);
+          setStatus(parentCid, getMiningStatus({ what, position: sent, total, batchedFees }));
           await waitUntilMined(rpcUrl, hash);
         }
       }
