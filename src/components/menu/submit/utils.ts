@@ -28,7 +28,8 @@ export interface SubmitCommunity {
 
 export const useDefaultAndSubscriptionsCommunities = (selectedCommunityAddress?: string): SubmitCommunity[] => {
   const { communityAddress: communityAddressParam } = useParams<{ communityAddress?: string }>();
-  const account = useAccount();
+  // undefined until the accounts are read from storage, which a click on "submit" right after load can beat
+  const subscriptions: string[] | undefined = useAccount()?.subscriptions;
   const defaultCommunities = useDefaultCommunities();
   return useMemo(() => {
     const communities: Record<string, SubmitCommunity> = {};
@@ -36,7 +37,7 @@ export const useDefaultAndSubscriptionsCommunities = (selectedCommunityAddress?:
     if (communityAddressParam) {
       communities[communityAddressParam] = { address: communityAddressParam, displayAddress: communityAddressParam };
     }
-    for (const address of account.subscriptions) {
+    for (const address of subscriptions ?? []) {
       communities[address] = { address, displayAddress: getShortAddress(address) };
     }
     for (const community of defaultCommunities) {
@@ -59,5 +60,5 @@ export const useDefaultAndSubscriptionsCommunities = (selectedCommunityAddress?:
       communities[selectedCommunityAddress] = { address: selectedCommunityAddress, displayAddress: selectedCommunityAddress };
     }
     return Object.values(communities);
-  }, [account.subscriptions, defaultCommunities, communityAddressParam, selectedCommunityAddress]);
+  }, [subscriptions, defaultCommunities, communityAddressParam, selectedCommunityAddress]);
 };
