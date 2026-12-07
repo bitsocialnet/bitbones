@@ -6,7 +6,7 @@ import utils from '../../lib/utils';
 import { getCommentLoadError } from '../../lib/load-errors';
 import FeedPost from '../feed-post';
 import { TipChecking, TipVerificationNote, TokenAmount } from '../tip-tools';
-import { useTipCommunity } from '../../hooks/use-tipping-config';
+import { useTipCommunity, useTipCommunityFailed } from '../../hooks/use-tipping-config';
 import { useTipVerification } from '../../hooks/use-tip-verification';
 import useInspectedComment, { isSameComment } from '../../hooks/use-inspected-comment';
 import useInspectorAvailable from '../../hooks/use-inspector-available';
@@ -118,16 +118,21 @@ const TipNotification = ({ notification, rivals, index }: TipNotificationProps) 
   const checkedRivals = (rivals ?? []).map((rival) => (hasSignedRecords(rival) ? rival : loadedRivals[rivalCidsToLoad.indexOf(String(rival.cid))]));
   // the tipped comment, whose author's wallet the tip must have been sent to
   const parent: Comment = useComment({ commentCid: notification.parentCid });
-  if (!community) {
-    return <FeedPost index={index} post={notification} note={<TipChecking />} />;
-  }
+  const communityFailed = useTipCommunityFailed(notification.communityAddress);
   // A load that failed is not waited for. Without the reply or the tipped comment the tip can't be
   // checked, and the row says so. (The hooks report no failed load for the account's own comment.)
   const failedLoad = getCommentLoadError(reply) ? 'the reply' : getCommentLoadError(parent) ? 'the tipped comment' : undefined;
   if (failedLoad && (!isLoaded(reply) || !isLoaded(parent))) {
     return <FeedPost index={index} post={notification} note={<span className={styles.unchecked}>tip not checked: {failedLoad} failed to load</span>} />;
   }
+  // the two comments are validated against the community's signature, and a community that did not load is not waited for either
+  if (!community && communityFailed) {
+    return <FeedPost index={index} post={notification} note={<span className={styles.unchecked}>tip not checked: the community failed to load</span>} />;
+  }
   const checking = <FeedPost index={index} post={notification} note={<TipChecking />} />;
+  if (!community) {
+    return checking;
+  }
   // useComments is failed once none of those replies is still loading and one failed: one that
   // did not load can't be checked, and takes nothing from this reply
   if (!isLoaded(reply) || !isLoaded(parent) || (rivalsState !== 'failed' && !checkedRivals.every(isLoaded))) {

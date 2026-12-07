@@ -316,19 +316,8 @@ interface ExpectedTransfer {
 // rejection of waitForTransaction (a timeout, an RPC error) says nothing about the transaction.
 export class TransferFailedError extends Error {}
 
-// Resolves once the transaction is mined and has `confirmations`, its own block counted, and rejects if
-// it reverted. With `expectedTransfer` it also rejects when the receipt holds no such Transfer: some
-// tokens return false instead of reverting, so the transaction succeeds and nothing moves.
-export const waitForTransaction = async (rpcUrl: string, hash: string, expectedTransfer?: ExpectedTransfer, confirmations = 1): Promise<void> => {
-  const client = getPublicClient(rpcUrl);
-  const receipt = await client.waitForTransactionReceipt({ hash: hash as Hash });
-  // a transaction of the same nonce that replaced it is a different transaction, mined or not
-  if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) {
-    throw new TransferFailedError(`transaction ${hash} was replaced by ${receipt.transactionHash}`);
-  }
-  if (receipt.status !== 'success') {
-    throw new TransferFailedError(`transaction ${hash} reverted`);
-  }
+// rejects when a successful receipt does not hold the expected Transfer
+const assertTransferred = (receipt: { logs: { address: string; topics: readonly Hex[]; data: Hex }[] }, hash: string, expectedTransfer: ExpectedTransfer | undefined) => {
   if (
     expectedTransfer &&
     !receipt.logs.some(
@@ -345,6 +334,22 @@ export const waitForTransaction = async (rpcUrl: string, hash: string, expectedT
   ) {
     throw new TransferFailedError(`transaction ${hash} succeeded but moved nothing to ${expectedTransfer.to}`);
   }
+};
+
+// Resolves once the transaction is mined and has `confirmations`, its own block counted, and rejects if
+// it reverted. With `expectedTransfer` it also rejects when the receipt holds no such Transfer: some
+// tokens return false instead of reverting, so the transaction succeeds and nothing moves.
+export const waitForTransaction = async (rpcUrl: string, hash: string, expectedTransfer?: ExpectedTransfer, confirmations = 1): Promise<void> => {
+  const client = getPublicClient(rpcUrl);
+  const receipt = await client.waitForTransactionReceipt({ hash: hash as Hash });
+  // a transaction of the same nonce that replaced it is a different transaction, mined or not
+  if (receipt.transactionHash.toLowerCase() !== hash.toLowerCase()) {
+    throw new TransferFailedError(`transaction ${hash} was replaced by ${receipt.transactionHash}`);
+  }
+  if (receipt.status !== 'success') {
+    throw new TransferFailedError(`transaction ${hash} reverted`);
+  }
+  assertTransferred(receipt, hash, expectedTransfer);
   if (confirmations > 1) {
     // No time limit: a community can ask for a depth that takes many minutes, and the payment is already
     // made. A wait that is cut short by a reload is picked up again by "continue".
@@ -352,6 +357,8 @@ export const waitForTransaction = async (rpcUrl: string, hash: string, expectedT
     if (deep.transactionHash.toLowerCase() !== hash.toLowerCase() || deep.status !== 'success') {
       throw new TransferFailedError(`transaction ${hash} did not stay in the chain`);
     }
+    // after a reorganization the same transaction can be mined again in another block and move nothing there
+    assertTransferred(deep, hash, expectedTransfer);
   }
 };
 
@@ -495,7 +502,10 @@ export const checkTipOnChain = async (rpcUrl: string, tip: Tip, senders: string[
         transfer !== undefined &&
         transfer.from === from &&
         transfer.to === to &&
-        (type === 'erc721' ? transfer.amountOrTokenId.toString() === tip.tokenId : transfer.amountOrTokenId === tip.amount);
+        // as numbers: a token id written with leading zeros is the same token
+        (type === 'erc721'
+          ? tip.tokenId !== undefined && /^\d+$/.test(tip.tokenId) && transfer.amountOrTokenId === BigInt(tip.tokenId)
+          : transfer.amountOrTokenId === tip.amount);
     }
     tipCheck = getFacts(tipTransaction, matchesTip);
   }

@@ -120,7 +120,7 @@ const Reply = ({ reply, updatedReply, tippingConfig, tipRivals }: ReplyProps) =>
           <ReplyTools reply={reply}>
             <span className={styles.linkButton}>reply</span>
           </ReplyTools>
-          <TipTools comment={reply} config={tippingConfig} />
+          <TipTools comment={reply} updatedComment={updatedReply} config={tippingConfig} />
           <button type='button' className={[styles.linkButton, styles.inspect].join(' ')} onClick={inspect}>
             inspect
           </button>
