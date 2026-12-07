@@ -71,7 +71,8 @@ const introductions = {
   '0.2.0':
     'This release answers challenges in the keyed format that upgraded Bitsocial nodes require, so posts, replies, and votes keep working on communities whose nodes have upgraded.',
   '0.3.0': 'This release adds in-app tipping, supports the current Bitsocial name registry, and offers archive links for older posts and replies.',
-  '0.4.0': "This release brings tipping in line with BSIP-24, sends a token tip and its fees as one transaction, and loads an owned community's settings after a reload.",
+  '0.4.0':
+    "This release brings tipping in line with BSIP-24, sends a token tip and its token fees as one transaction where the wallet and chain support it, and loads an owned community's settings after a reload.",
 };
 const introduction = introductions[version] ? `${introductions[version]}\n\n` : '';
 
