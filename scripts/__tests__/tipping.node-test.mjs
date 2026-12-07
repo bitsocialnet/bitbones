@@ -1920,14 +1920,15 @@ test('a tip is not forgotten while a later tip of the same wallet waits behind i
   // signed at nonces 4 and 5 and not mined, with another tip signed at 6 and 7
   assert.match(getDiscardBlock([4, 5], [[6, 7]], false), /signed after this one/);
   assert.match(getDiscardBlock([5], [[3], [6]], false), /signed after this one/);
-  // A tip that shares a nonce with this one was signed in its place, when this one never reached the RPC.
-  // Only one of the two can be mined there, so it does not wait for this one, however far it runs past it.
+  // A nonce another saved tip holds as well was signed for twice, when one of the two never reached the RPC:
+  // whichever is mined there fills it, and nothing waits for this tip at that nonce.
   assert.equal(getDiscardBlock([5, 6], [[5, 6]], false), undefined);
-  assert.equal(getDiscardBlock([5, 6], [[6]], false), undefined);
-  assert.equal(getDiscardBlock([5, 6], [[6, 7]], false), undefined);
   assert.equal(getDiscardBlock([4], [[4, 5]], false), undefined);
-  // one tip in its place and another behind it: the one behind still waits
-  assert.match(getDiscardBlock([4], [[4, 5], [6]], false), /signed after this one/);
+  assert.equal(getDiscardBlock([4], [[4, 5], [6]], false), undefined);
+  // A nonce only this tip holds, below one of a later tip: the send stopped after the first transaction was
+  // taken, the next tip went on from there, and only this tip's signed copy can fill that nonce again.
+  assert.match(getDiscardBlock([5, 6], [[6, 7]], false), /signed after this one/);
+  assert.match(getDiscardBlock([5, 6], [[6]], false), /signed after this one/);
   // Settled: its nonces are used, and nothing waits for them. That is so for a tip that went through and
   // for one that was mined and reverted, or whose fee failed.
   assert.equal(getDiscardBlock([4, 5], [[6, 7]], true), undefined);

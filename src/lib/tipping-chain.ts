@@ -359,6 +359,26 @@ export const sendsOneAtATime = async (rpcUrl: string, owner: string, raws: strin
   return Boolean(code && code !== '0x');
 };
 
+// Whether every one of these transactions is in a block, whether it succeeded or not. Rejects when the RPC
+// can't say: only its "no receipt" answer means not mined.
+export const areAllMined = async (rpcUrl: string, hashes: string[]): Promise<boolean> => {
+  const client = getPublicClient(rpcUrl);
+  const mined = await Promise.all(
+    hashes.map((hash) =>
+      client.getTransactionReceipt({ hash: hash as Hash }).then(
+        () => true,
+        (error: unknown) => {
+          if (error instanceof TransactionReceiptNotFoundError) {
+            return false;
+          }
+          throw error;
+        },
+      ),
+    ),
+  );
+  return mined.every(Boolean);
+};
+
 // resolves once the transaction is in a block, whether it succeeded or not
 export const waitUntilMined = async (rpcUrl: string, hash: string): Promise<void> => {
   await getPublicClient(rpcUrl).waitForTransactionReceipt({ hash: hash as Hash });

@@ -30,6 +30,7 @@ import {
 import '../lib/tipping-comment';
 import type { TipToken, TipTokenType, TippingConfig, TransferWait } from '../lib/tipping';
 import {
+  areAllMined,
   ensureBroadcast,
   sendsOneAtATime,
   waitUntilMined,
@@ -118,6 +119,8 @@ interface PendingTip {
   confirmations?: number;
   // the tip and its `batched` fees are sent as one transaction, which the in-app wallet sends to itself
   batch?: boolean;
+  // the entry the old map of pending tips held for this tip when this record was saved over it, as text
+  supersededLegacy?: string;
   // The signed transaction behind the hash, saved before it is broadcast so that a broadcast whose
   // response was lost is sent again instead of signed anew. Records from before have none.
   txRaw?: string;
@@ -170,9 +173,11 @@ const readStoredPendingTips = (): Record<string, PendingTip> => {
     }
     // A record in the old map counts until it has a key of its own, and over the one under that key: the
     // map is only there when a tab of an earlier build wrote it after this build emptied it.
+    // Not an entry this build saved over already, which it could then not take out of the map: the record
+    // under the tip's own key names the entry it replaced.
     for (const [parentCid, stored] of Object.entries(readLegacyPendingTips())) {
       const pendingTip = parseStoredTip(stored);
-      if (pendingTip) {
+      if (pendingTip && pendingTips[parentCid]?.supersededLegacy !== JSON.stringify(stored)) {
         pendingTips[parentCid] = pendingTip;
       }
     }
@@ -243,12 +248,24 @@ const useTipStore = create<TipState>((setState, getState) => ({
   setPendingTip: (parentCid, pendingTip) => {
     // Only this comment's entry is written. What the hook holds afterwards is what is stored now, not this
     // tab's map: another tab may have saved or cleared a tip on another comment since this one loaded.
-    // Whatever the old map still holds of this tip is older than what is written now, a save as much as a
-    // clear: left there, it would be read in place of the transfers signed since, and they would be paid again.
-    dropLegacyPendingTip(parentCid);
-    const { pendingTips, saved } = writePendingTip(localStorage, STORAGE_PREFIX, getState().pendingTips, readStoredPendingTips(), parentCid, pendingTip);
+    // Whatever the old map still holds of this tip is older than what is written now: left to be read, it
+    // would stand in place of the transfers signed since, and they would be paid again. A save names the
+    // entry it replaces before that entry is taken out, so that neither failure loses anything: a save that
+    // fails leaves the entry where it was, and an entry that can't be taken out afterwards is no longer read.
+    const legacyEntry = readLegacyPendingTips()[parentCid];
+    if (!pendingTip) {
+      dropLegacyPendingTip(parentCid);
+    }
+    const record = pendingTip && { ...pendingTip, supersededLegacy: legacyEntry ? JSON.stringify(legacyEntry) : undefined };
+    const { pendingTips, saved } = writePendingTip(localStorage, STORAGE_PREFIX, getState().pendingTips, readStoredPendingTips(), parentCid, record);
     if (saved) {
-      setState({ pendingTips });
+      if (pendingTip) {
+        dropLegacyPendingTip(parentCid);
+      }
+      // What is known about each tip stays only with the tip it was learned of: this also installs what
+      // another tab saved for other comments, and a tip replaced there did not fail or get mined here.
+      const stored = Object.fromEntries(Object.entries(pendingTips).flatMap(([cid, tip]) => (tip ? [[cid, tip]] : [])));
+      setState((state) => getFlowAfterStorageChange(state, stored));
     }
     return saved;
   },
@@ -945,7 +962,7 @@ interface UseTipResult {
   // picks a tip up again after a reload or a failure: waits, pays the unpaid fees, publishes the reply
   resumeTip: () => Promise<void>;
   // forgets the claim. The transfer itself can't be taken back.
-  discardTip: () => void;
+  discardTip: () => Promise<void>;
 }
 
 // Tipping the author of a comment: the transfer of each fee and the tip transfer, then a reply that claims
@@ -1124,25 +1141,37 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
         await run(parentCid, () => settle(account, parentCid, minConfirmations));
       }
     },
-    discardTip: () => {
-      if (parentCid && !otherAccount) {
+    discardTip: async () => {
+      if (!parentCid || otherAccount) {
+        return;
+      }
+      const discard = async () => {
         // a tip signed behind this one waits for this one's nonces
         // every nonce a signed transaction uses: its own, and for a first batch the one its authorization takes
         const getNonces = (tip: PendingTip) =>
           getTransactions(tip).flatMap(({ raw }) =>
             raw ? Array.from({ length: getNonceAfter(raw) - getSignedNonce(raw) }, (_, index) => getSignedNonce(raw) + index) : [],
           );
+        const stored = useTipStore.getState().pendingTips[parentCid];
         const otherTips = Object.values(readStoredPendingTips()).flatMap((other) =>
-          other.parentCid !== parentCid && other.accountId === pendingTip?.accountId && other.chainId === pendingTip?.chainId ? [getNonces(other)] : [],
+          other.parentCid !== parentCid && other.accountId === stored?.accountId && other.chainId === stored?.chainId ? [getNonces(other)] : [],
         );
-        // mined, whether it went through or not: a reverted tip and a failed fee have spent their nonces too
-        const settled = minedOnce || feeFailed || Boolean(useTipStore.getState().tipFailed[parentCid]);
-        const discardBlock = pendingTip && !accepted ? getDiscardBlock(getNonces(pendingTip), otherTips, settled) : undefined;
+        // Mined, whether it went through or not: a reverted tip and a failed fee have spent their nonces too.
+        // What this page saw is lost on a reload, so the chain is asked where it can be: a tip mined long ago
+        // must not be held back, least of all where it can't be continued.
+        const signedHashes = stored ? getTransactions(stored).flatMap(({ hash, raw }) => (hash && raw ? [hash] : [])) : [];
+        const rpcUrl = stored ? getTippingRpcUrl(stored.chainId, account?.chainProviders) : undefined;
+        const settled =
+          minedOnce ||
+          feeFailed ||
+          Boolean(useTipStore.getState().tipFailed[parentCid]) ||
+          Boolean(rpcUrl && signedHashes.length && otherTips.length && (await areAllMined(rpcUrl, signedHashes).catch(() => false)));
+        const discardBlock = stored && !accepted ? getDiscardBlock(getNonces(stored), otherTips, settled) : undefined;
         if (discardBlock) {
           setError(parentCid, discardBlock);
           return;
         }
-        const forgottenTxHash = pendingTip?.txHash;
+        const forgottenTxHash = stored?.txHash;
         const forgotten = useTipStore.getState().setPendingTip(parentCid, undefined);
         if (forgotten && forgottenTxHash) {
           setClaimPublished(forgottenTxHash, false);
@@ -1159,6 +1188,13 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
               }
             : { error: { ...state.error, [parentCid]: "this browser's storage refused to delete the tip's record, so it was kept" } },
         );
+      };
+      // Under the tip's own lock, as a send is: forgotten in one tab while another tab is sending it, the
+      // record would be written back and paid, or the transfer would go out with no record to claim it with.
+      try {
+        await withTipLock(parentCid, discard);
+      } catch (error) {
+        setError(parentCid, getErrorMessage(error));
       }
     },
   };

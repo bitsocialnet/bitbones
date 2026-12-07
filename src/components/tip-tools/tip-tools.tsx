@@ -589,7 +589,7 @@ const TipForm = ({ comment, updatedComment, config, tokens }: TipFormProps) => {
           : 'forget this tip? its transfer was signed and may already have been sent, and stays sent if it was. Only the reply that claims it is dropped.',
       )
     ) {
-      discardTip();
+      void discardTip();
     }
   };
 
@@ -675,7 +675,8 @@ const TipRecovery = ({ comment }: TipRecoveryProps) => {
         <button
           type='button'
           onClick={() =>
-            window.confirm('forget this tip? its transfer may already have been sent and stays sent if it was. Only the reply that claims it is dropped.') && discardTip()
+            window.confirm('forget this tip? its transfer may already have been sent and stays sent if it was. Only the reply that claims it is dropped.') &&
+            void discardTip()
           }
         >
           forget

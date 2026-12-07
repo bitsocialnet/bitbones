@@ -1246,15 +1246,20 @@ export const writePendingTip = <T>(
 // transactions, `otherTips` those of each of the wallet's other saved tips on the same chain. `settled` says
 // its transactions were all mined, whether they succeeded or not: a tip that reverted, or whose fee failed,
 // has spent its nonces like one that went through, and nothing waits for them.
-// A tip that shares a nonce with this one was signed in its place, when this one's transactions never reached
-// the RPC: only one of the two can be mined at that nonce, so it does not wait for this one, however far its
-// other nonces run.
-export const getDiscardBlock = (ownNonces: number[], otherTips: number[][], settled: boolean): string | undefined =>
-  !settled &&
-  ownNonces.length > 0 &&
-  otherTips.some((nonces) => !nonces.some((nonce) => ownNonces.includes(nonce)) && nonces.some((nonce) => nonce > Math.max(...ownNonces)))
+// A nonce of this tip that another saved tip holds as well was signed for twice, when one of the two never
+// reached the RPC: whichever is mined there fills it, so nothing waits for this tip at that nonce. What a
+// later tip does wait for is a nonce only this tip holds, below one of its own: forgetting this tip would
+// drop the one signed transaction that can fill it.
+export const getDiscardBlock = (ownNonces: number[], otherTips: number[][], settled: boolean): string | undefined => {
+  if (settled) {
+    return undefined;
+  }
+  const heldByOthers = new Set(otherTips.flat());
+  const blocks = ownNonces.some((nonce) => !heldByOthers.has(nonce) && otherTips.some((nonces) => nonces.some((other) => other > nonce)));
+  return blocks
     ? 'another tip of this wallet was signed after this one and can only be mined once this one is. Continue this tip first, or forget the later tip first: it is on another comment you tipped.'
     : undefined;
+};
 
 // The same tip: the same tip transaction and the same fee transactions. A wait for the receipts that
 // started on one tip must not act on another that replaced it in the meantime, such as a fee another
