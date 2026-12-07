@@ -25,6 +25,28 @@ setCommentValidator(async (party, community) => {
 export const withLatestTip = (comment: Comment | undefined, updatedComment: Comment | undefined): Comment | undefined =>
   comment && updatedComment?.tip !== undefined ? { ...comment, tip: updatedComment.tip, raw: updatedComment.raw ?? comment.raw } : comment;
 
+// whether a comment carries the two signed records a tip is checked against
+const hasSignedRecords = (comment: Comment): boolean => Boolean(comment.raw?.comment && comment.raw?.commentUpdate);
+
+// The reply with its signed records, where it came without them. A thread shows the account's own reply
+// from the account's copy of it, which has the tip but not the community's signed update, so the tip could
+// not be checked and the tipper would not see their own tip after a reload. The pages of the tipped comment
+// hold the same reply as the community signed it. `parent` is the tipped comment as the comments store has it.
+// The reply is returned as it is when it has its records, or when the pages do not hold it.
+export const withSignedRecords = (reply: Comment | undefined, parent: Comment | undefined): Comment | undefined => {
+  if (!reply || hasSignedRecords(reply)) {
+    return reply;
+  }
+  const pages = Object.values((parent?.replies?.pages ?? {}) as Record<string, { comments?: (Comment | undefined)[] } | undefined>);
+  for (const page of pages) {
+    const signed = page?.comments?.find((comment) => comment !== undefined && comment.cid === reply.cid && hasSignedRecords(comment));
+    if (signed) {
+      return signed;
+    }
+  }
+  return reply;
+};
+
 // For each reply, by cid, the other replies to the same comment whose tip names one of its transactions.
 // `updatedReplies` are the live versions, by the same index.
 export const getTipRivals = (replies: (Comment | undefined)[] | undefined, updatedReplies?: (Comment | undefined)[]): Map<string, Comment[]> =>

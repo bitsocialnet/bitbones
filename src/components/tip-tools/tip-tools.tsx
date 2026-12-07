@@ -21,7 +21,7 @@ import {
   walletSignatureType,
 } from '../../lib/tipping';
 import type { Tip, TipToken, TipTokenType, TippingConfig } from '../../lib/tipping';
-import { withLatestTip } from '../../lib/tipping-comment';
+import { withLatestTip, withSignedRecords } from '../../lib/tipping-comment';
 import { checkTipOnChain, getBalanceOnce, getTokenInfo } from '../../lib/tipping-chain';
 import type { OnChainTipResult } from '../../lib/tipping-chain';
 import { getOnChainFactsError, getTipErrorReport, getTipResultKey } from '../../lib/tipping-verification';
@@ -135,7 +135,12 @@ const VerifiedTipLine = ({ comment, rivals }: VerifiedTipLineProps) => {
   // the tipped comment, whose author's wallet the tip must have been sent to. Not fetched: a tip
   // whose parent is not loaded can't be verified, so it is not shown.
   const parent: Comment = useComment({ commentCid: comment.parentCid, onlyIfCached: true });
-  const verification = use(useTipVerification(community ? comment : undefined, parent, community, rivals));
+  // the account's own reply comes without its signed records, and is read from the tipped comment's pages
+  const signedComment = withSignedRecords(comment, parent);
+  // The replies that name one of its transactions are replies to the same comment, and are read the same
+  // way: one left without its records could not verify, and this tip would then show as the only one.
+  const signedRivals = rivals?.flatMap((rival) => withSignedRecords(rival, parent) ?? []);
+  const verification = use(useTipVerification(community ? signedComment : undefined, parent, community, signedRivals));
   if (!verification) {
     return null;
   }
@@ -384,7 +389,10 @@ const VerifiedTipTotals = ({ comment, replies }: VerifiedTipTotalsProps) => {
   const [isListOpen, setIsListOpen] = useState(false);
   // a record is judged by the contract it names, whatever the community publishes now
   const community = useTipCommunity(comment.communityAddress);
-  const totals = use(useVerifiedTipTotals(community ? comment : undefined, replies, community));
+  // the account's own replies come without their signed records, and are read from this comment's pages
+  const pagedComment: Comment = useComment({ commentCid: comment.cid, onlyIfCached: true });
+  const signedReplies = replies.map((reply) => withSignedRecords(reply, pagedComment));
+  const totals = use(useVerifiedTipTotals(community ? comment : undefined, signedReplies, community));
   if (!totals.length) {
     return null;
   }
@@ -417,7 +425,7 @@ const VerifiedTipTotals = ({ comment, replies }: VerifiedTipTotalsProps) => {
       {isListOpen && (
         <div className={styles.tipListWrapper} onClick={stopPropagation}>
           <Suspense fallback={<span className={styles.dim}>checking the tips...</span>}>
-            <TipList community={community} comment={comment} replies={replies} />
+            <TipList community={community} comment={comment} replies={signedReplies} />
           </Suspense>
         </div>
       )}
