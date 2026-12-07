@@ -61,6 +61,7 @@ import {
   ensureBroadcast,
   ensureRpcChainId,
   getTokenInfo,
+  getNonceAfter,
   getSignedNonce,
   isTransferDead,
   batchImplementation,
@@ -1529,6 +1530,9 @@ test('a tip and its token fees are signed as one transaction the wallet sends to
     const later = parseTransaction((await signBatch({ ...options, delegate: false })).raw);
     assert.equal(later.type, 'eip1559');
     assert.equal(later.authorizationList, undefined);
+    // the first batch uses two nonces, its own and the authorization's, and a later one uses one
+    assert.equal(getNonceAfter(first.raw), 9);
+    assert.equal(getNonceAfter((await signBatch({ ...options, delegate: false })).raw), 8);
     assert.equal(later.data.toLowerCase(), data);
     // coin moved by an inner call is no tip and no fee under tipping/v1
     await assert.rejects(
