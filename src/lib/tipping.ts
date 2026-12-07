@@ -1141,6 +1141,18 @@ export const getTipSendPlan = ({ fees = [], txHash }: TipSendProgress): { sendFe
   sendTip: !txHash,
 });
 
+// What the form says while one transaction of a delegated wallet is waited for before the next is sent.
+// `what` is the transaction, `position` its place among the `total` this tip sends, counted from 1, and
+// `batchedFees` how many fees the tip's transaction carries with it. A batch is one transaction, and is
+// said to be one: only a tip that really sends several is described as sending them one at a time.
+export const getMiningStatus = ({ what, position, total, batchedFees }: { what: 'fee' | 'tip'; position: number; total: number; batchedFees: number }): string => {
+  const subject = what === 'tip' && batchedFees > 0 ? `the tip and its ${batchedFees > 1 ? 'fees' : 'fee'}` : `the ${what}`;
+  if (total <= 1) {
+    return `waiting for ${subject} to be mined${what === 'tip' && batchedFees > 0 ? ', in one transaction' : ''}...`;
+  }
+  return `waiting for ${subject} to be mined (transaction ${position} of ${total}): this wallet is a delegated account, and each of its transactions is mined before the next is sent...`;
+};
+
 // how waiting for one transaction ended
 export type TransferWait = { ok: true } | { ok: false; error: string };
 

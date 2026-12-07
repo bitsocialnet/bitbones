@@ -10,6 +10,7 @@ import {
   formatTokenAmount,
   getEthPrivateKeyFromSignerPrivateKey,
   getKeyAddressFromPublicKey,
+  getMiningStatus,
   getOwedFees,
   getDiscardBlock,
   getInvalidWalletKey,
@@ -1546,6 +1547,22 @@ test('a tip and its token fees are signed as one transaction the wallet sends to
   } finally {
     await chain.close();
   }
+});
+
+test('a batch is said to be one transaction, and only several transactions are said to be sent one at a time', () => {
+  // a token tip with both of its fees in one batch: nothing else is sent
+  assert.equal(getMiningStatus({ what: 'tip', position: 1, total: 1, batchedFees: 2 }), 'waiting for the tip and its fees to be mined, in one transaction...');
+  assert.equal(getMiningStatus({ what: 'tip', position: 1, total: 1, batchedFees: 1 }), 'waiting for the tip and its fee to be mined, in one transaction...');
+  // a tip that owes no fee, from a wallet that is delegated
+  assert.equal(getMiningStatus({ what: 'tip', position: 1, total: 1, batchedFees: 0 }), 'waiting for the tip to be mined...');
+  // a native tip with two fees is three transactions, each mined before the next
+  assert.match(
+    getMiningStatus({ what: 'fee', position: 1, total: 3, batchedFees: 0 }),
+    /^waiting for the fee to be mined \(transaction 1 of 3\): .* each of its transactions is mined before the next is sent/,
+  );
+  assert.match(getMiningStatus({ what: 'tip', position: 3, total: 3, batchedFees: 0 }), /^waiting for the tip to be mined \(transaction 3 of 3\)/);
+  // an NFT tip with a native fee in front of a batch that carries its token fee
+  assert.match(getMiningStatus({ what: 'tip', position: 2, total: 2, batchedFees: 1 }), /^waiting for the tip and its fee to be mined \(transaction 2 of 2\)/);
 });
 
 test('no tip is offered where the community would reject its reply or never show it', () => {
