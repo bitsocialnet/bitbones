@@ -522,7 +522,7 @@ interface TipSender {
 
 // Records saved before wallet rotation had no sender field. Their signed tip or first signed fee
 // identifies the legacy sender even after a rotation. Without a signed transaction they hold no nonce.
-const getNonceSender = async (tip: TipSender): Promise<string | undefined> => {
+export const getPendingTipSenderAddress = async (tip: TipSender): Promise<string | undefined> => {
   if (typeof tip.senderAddress === 'string') return tip.senderAddress.toLowerCase();
   const raw = tip.txRaw ?? tip.fees?.find((fee) => fee?.raw)?.raw;
   if (!raw) return undefined;
@@ -536,10 +536,10 @@ const getNonceSender = async (tip: TipSender): Promise<string | undefined> => {
 
 // Nonces belong to one sending address on one chain, regardless of the account's current wallet.
 export const getTipsSharingNonces = async <T extends TipSender>(tip: TipSender, saved: T[]): Promise<T[]> => {
-  const sender = await getNonceSender(tip);
+  const sender = await getPendingTipSenderAddress(tip);
   if (!sender) return [];
   const sameChain = saved.filter((other) => other.chainId === tip.chainId);
-  const senders = await Promise.all(sameChain.map(getNonceSender));
+  const senders = await Promise.all(sameChain.map(getPendingTipSenderAddress));
   return sameChain.filter((_, index) => senders[index] === sender);
 };
 

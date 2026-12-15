@@ -66,6 +66,7 @@ import {
   getTokenInfo,
   getNonceAfter,
   getSignedNonce,
+  getPendingTipSenderAddress,
   getTipsSharingNonces,
   isTransferDead,
   batchImplementation,
@@ -145,7 +146,7 @@ test('the in-app wallet preserves the migrated address and changes on rotation w
   assert.equal(getInAppWallet({ ...migrated, signer: { privateKey: btoa(String.fromCharCode(...Array(32).fill(0))) } }), undefined);
 });
 
-test('tips may resume only from their original address, including older tips with no stored sender', () => {
+test('new transfers may be signed only by the original tip sender, including older tips with no stored sender', () => {
   const legacy = getInAppWallet(migrated);
   const current = getInAppWallet(rotated);
   assert.equal(isPendingTipSender(legacy), true);
@@ -154,6 +155,27 @@ test('tips may resume only from their original address, including older tips wit
   assert.equal(isPendingTipSender(current, current.address.toLowerCase()), true);
   assert.equal(isPendingTipSender(current, legacy.address), false);
   assert.equal(isPendingTipSender(legacy, current.address), false);
+});
+
+test('a fully signed tip can resume after rotation without the new wallet signing or supplying its address', async () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  const txRaw = await privateKeyToAccount(legacy.privateKey).signTransaction({
+    type: 'eip1559',
+    chainId: 1,
+    nonce: 0,
+    to: current.address,
+    gas: 21000n,
+    maxFeePerGas: 3n,
+    maxPriorityFeePerGas: 1n,
+  });
+  const saved = { chainId: 1, txRaw, txHash: keccak256(txRaw) };
+  for (const tip of [saved, { ...saved, senderAddress: legacy.address }]) {
+    assert.equal(isPendingTipSender(current, tip.senderAddress), false);
+    assert.deepEqual(getTipSendPlan(tip), { sendFees: [], sendTip: false });
+    assert.equal(await getPendingTipSenderAddress(tip), legacy.address.toLowerCase());
+  }
+  assert.equal(await getPendingTipSenderAddress({ chainId: 1, txHash: saved.txHash }), undefined);
 });
 
 test('nonce selection and discard dependencies follow the sender across rotation, even for old fee-only records', async () => {

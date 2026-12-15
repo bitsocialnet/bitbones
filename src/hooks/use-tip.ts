@@ -45,6 +45,7 @@ import {
   getPendingNonce,
   getNonceAfter,
   getSignedNonce,
+  getPendingTipSenderAddress,
   getTipsSharingNonces,
   getTokenInfo,
   isTransactionKnown,
@@ -350,8 +351,8 @@ const run = async (parentCid: string, step: () => Promise<void>): Promise<void> 
   }
 };
 
-// where a pending tip is sent from: the RPC it names, on the chain it names, and the in-app wallet
-const getSender = async (account: Account | undefined, pendingTip: PendingTip) => {
+// Always check the account and chain, including when only waiting for saved transactions.
+const getPendingTipRpc = async (account: Account | undefined, pendingTip: PendingTip) => {
   // another account would send the rest from its own wallet, and its fees and tip would not match
   if (pendingTip.accountId && pendingTip.accountId !== account?.id) {
     throw Error('this tip was started by another account, switch back to it to continue');
@@ -362,6 +363,11 @@ const getSender = async (account: Account | undefined, pendingTip: PendingTip) =
   }
   // the RPC may have been changed since the tip was started
   await ensureRpcChainId(rpcUrl, pendingTip.chainId);
+  return rpcUrl;
+};
+
+// Only new signatures require the original wallet. A signed tip can outlive a wallet rotation.
+const getSigningWallet = (account: Account | undefined, pendingTip: PendingTip) => {
   const inAppWallet = getInAppWallet(getCurrentAccount(account?.id));
   if (!inAppWallet) {
     throw Error('this account has no in-app wallet to pay from');
@@ -369,7 +375,7 @@ const getSender = async (account: Account | undefined, pendingTip: PendingTip) =
   if (!isPendingTipSender(inAppWallet, pendingTip.senderAddress)) {
     throw Error('this tip was started with a different wallet. Check earlier transfers before trying again.');
   }
-  return { rpcUrl, privateKey: inAppWallet.privateKey, address: inAppWallet.address };
+  return inAppWallet;
 };
 
 const getFeeTransfer = (pendingTip: PendingTip, fee: PendingFee) => ({
@@ -468,8 +474,13 @@ const isSeen = async (rpcUrl: string, hash: string): Promise<boolean> => {
 
 // Makes sure the RPC has every signed transaction of a tip, the fees first so they are the ones in front
 // in the queue, or mined first where the wallet sends one at a time. This is also what a resume does for a transaction that was saved but is not known to the RPC.
-const broadcast = async (rpcUrl: string, address: string, parentCid: string, pendingTip: PendingTip): Promise<void> => {
+const broadcast = async (rpcUrl: string, parentCid: string, pendingTip: PendingTip): Promise<void> => {
   const transactions = getTransactions(pendingTip);
+  // Older records with hashes alone can still be confirmed but have nothing to rebroadcast.
+  const total = transactions.filter(({ hash, raw }) => hash && raw).length;
+  if (!total) return;
+  const address = await getPendingTipSenderAddress(pendingTip);
+  if (!address) throw Error('could not recover the sender of this signed tip');
   // A delegated wallet, which the first batch makes of the in-app wallet for good, has one transaction in
   // flight at a time: each is waited for before the next is sent, the last one too, so that the next tip of
   // this wallet does not find one still in flight. The send lock is held meanwhile, across tabs. A wait
@@ -479,8 +490,6 @@ const broadcast = async (rpcUrl: string, address: string, parentCid: string, pen
     address,
     transactions.flatMap(({ raw }) => raw ?? []),
   );
-  // the transactions this tip sends itself, and the fees that ride in the tip's one
-  const total = transactions.filter(({ hash, raw }) => hash && raw).length;
   const batchedFees = (pendingTip.fees ?? []).filter((fee) => !fee.raw && fee.txHash !== undefined && fee.txHash === pendingTip.txHash).length;
   let sent = 0;
   let position = 0;
@@ -532,7 +541,7 @@ const settle = async (
   }
   // updated as the transfers get their hashes, which a closure can't narrow
   let pendingTip: PendingTip = storedPendingTip;
-  const { rpcUrl, privateKey, address } = await getSender(account, pendingTip);
+  const rpcUrl = await getPendingTipRpc(account, pendingTip);
   const parentBinding = getParentBindingSuffix(parentCid);
   setFeeFailed(parentCid, false);
 
@@ -556,6 +565,7 @@ const settle = async (
   );
   await withSendLock(async () => {
     if (sendAnyFee || sendTip) {
+      const { privateKey, address } = getSigningWallet(account, pendingTip);
       // All are signed before any is saved or sent, so a signing failure leaves nothing behind. The
       // nonce is read once and counted up by hand: the RPC's pending count can lag behind a transaction just sent.
       let nonce = await getNextNonce(rpcUrl, address, pendingTip);
@@ -617,7 +627,7 @@ const settle = async (
         throw Error("the tip could not be saved in this browser's storage, so nothing was sent");
       }
     }
-    await broadcast(rpcUrl, address, parentCid, pendingTip);
+    await broadcast(rpcUrl, parentCid, pendingTip);
   });
 
   const { txHash } = pendingTip;
@@ -665,7 +675,8 @@ const resendFee = async (account: Account | undefined, parentCid: string, minCon
   if (!pendingTip?.fees?.length || !pendingTip.txHash) {
     return;
   }
-  const { rpcUrl, privateKey, address } = await getSender(account, pendingTip);
+  const rpcUrl = await getPendingTipRpc(account, pendingTip);
+  const { privateKey, address } = getSigningWallet(account, pendingTip);
   // Which fees failed is asked of the chain, not remembered: a fee that was mined and stands is not paid twice.
   setStatus(parentCid, 'checking which fee failed...');
   const failed = new Set<number>();
@@ -716,7 +727,7 @@ const resendFee = async (account: Account | undefined, parentCid: string, minCon
       // the failed fee is replaced: if the replacement's broadcast fails or its answer is lost, what is
       // offered is to continue with it, not to pay it a third time
       setFeeFailed(parentCid, false);
-      await broadcast(rpcUrl, address, parentCid, resent);
+      await broadcast(rpcUrl, parentCid, resent);
     });
   }
   await settle(account, parentCid, minConfirmations);
