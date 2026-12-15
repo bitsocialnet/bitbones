@@ -5,14 +5,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
-async function render({ version = '0.1.0', changelog, assets = [] }) {
+async function render({ version = '0.1.0', changelog, assets = [], pkcVersion }) {
   const root = await mkdtemp(path.join(tmpdir(), 'bitbones-release-body-'));
   try {
     await mkdir(path.join(root, 'scripts'));
     const assetsDir = path.join(root, 'release-assets');
     await mkdir(assetsDir);
     await copyFile(new URL('../release-body.js', import.meta.url), path.join(root, 'scripts/release-body.js'));
-    await writeFile(path.join(root, 'package.json'), JSON.stringify({ type: 'module', version }));
+    await writeFile(path.join(root, 'package.json'), JSON.stringify({ type: 'module', version, dependencies: { '@pkcprotocol/pkc-js': pkcVersion } }));
     await writeFile(path.join(root, 'CHANGELOG.md'), changelog);
     for (const name of assets) await writeFile(path.join(assetsDir, name), '');
     return spawnSync(process.execPath, ['scripts/release-body.js'], {
@@ -38,9 +38,24 @@ test('publishes the reviewed version only, preserving its notes and staged downl
     assert.doesNotMatch(result.stdout, /future changes|old changes/);
     assert.match(result.stdout, /releases\/download\/v0\.1\.0\/bitbones-html-0\.1\.0\.zip/);
     assert.match(result.stdout, /releases\/download\/v0\.1\.0\/bitbones-0\.1\.0-arm64\.dmg/);
-    assert.match(result.stdout, /back up the entire PKC data directory.*before installing.*Setup\.exe/);
+    assert.doesNotMatch(result.stdout, /Desktop community hosts/);
     assert.match(result.stdout, /This APK is \*\*unsigned\*\*/);
   }
+});
+
+test('the database warning follows the shipped pkc-js version and desktop assets', async () => {
+  const version = '0.5.0';
+  const changelog = '# 0.5.0\n\nClient update.\n';
+  const assets = ['bitbones-0.5.0-arm64.dmg'];
+  const result = await render({ version, changelog, assets, pkcVersion: '0.0.187' });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /older than version 53.*back up the entire PKC data directory.*before installing.*Setup\.exe/);
+  const web = await render({ version, changelog, assets: ['bitbones-html-0.5.0.zip'], pkcVersion: '0.0.187' });
+  assert.equal(web.status, 0, web.stderr);
+  assert.doesNotMatch(web.stdout, /Desktop community hosts/);
+  const later = await render({ version: '0.6.0', changelog: '# 0.6.0\n\nLater update.\n', assets: ['bitbones-0.6.0-arm64.dmg'], pkcVersion: '0.0.188' });
+  assert.equal(later.status, 0, later.stderr);
+  assert.doesNotMatch(later.stdout, /Desktop community hosts/);
 });
 
 test('does not describe a later release as the introduction of bitbones', async () => {
