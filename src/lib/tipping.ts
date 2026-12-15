@@ -93,7 +93,7 @@ export const getInAppWallet = (account: Account | undefined): InAppWallet | unde
 
 // Tips saved before sender addresses were recorded always used the legacy wallet.
 export const isPendingTipSender = (wallet: InAppWallet, senderAddress?: string): boolean =>
-  senderAddress === undefined ? wallet.legacy : wallet.address === senderAddress;
+  senderAddress === undefined ? wallet.legacy : typeof senderAddress === 'string' && wallet.address.toLowerCase() === senderAddress.toLowerCase();
 
 export interface WalletProof {
   address: string;

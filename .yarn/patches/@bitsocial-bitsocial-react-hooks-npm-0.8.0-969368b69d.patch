@@ -1,0 +1,32 @@
+diff --git a/dist/stores/accounts/accounts-database.js b/dist/stores/accounts/accounts-database.js
+index 55b24ba388a5f0824b93a7a389223cae62b7124f..68d4cf444f4d8382a620a4125862ba510c50e77f 100644
+--- a/dist/stores/accounts/accounts-database.js
++++ b/dist/stores/accounts/accounts-database.js
+@@ -231,18 +231,17 @@ const migrateAccount = (account) => __awaiter(void 0, void 0, void 0, function*
+         account.signerSeedExposed = true;
+         account.ethWalletDerivation = "hkdf-v1";
+         const key = (_a = account.signer) === null || _a === void 0 ? void 0 : _a.privateKey;
+-        const { eth, evm } = (_c = (_b = account.author) === null || _b === void 0 ? void 0 : _b.wallets) !== null && _c !== void 0 ? _c : {};
+-        if (((eth === null || eth === void 0 ? void 0 : eth.address) || (evm === null || evm === void 0 ? void 0 : evm.address)) && key && key !== "private key") {
++        const wallets = account.author?.wallets ?? {};
++        if (key && key !== "private key" && (wallets.eth?.address || (version < 8 && Object.keys(wallets).length))) {
+             const { matchesLegacyEthAddress, getKeyAddressFromPkcPrivateKey, verifyAuthorWallet } = yield import("../../lib/chain/author-wallet-proof.js");
+             try {
+-                // Bitbones linked its tipping wallet as evm when eth was in use. A proof left
+-                // there after an explicit rotation must never undo the new wallet generation.
+-                if (matchesLegacyEthAddress(key, eth === null || eth === void 0 ? void 0 : eth.address) ||
+-                    (version < 8 &&
+-                        matchesLegacyEthAddress(key, evm === null || evm === void 0 ? void 0 : evm.address) &&
+-                        // Like repairEthWallet, never change the wallet permanently because of clock skew.
+-                        verifyAuthorWallet(evm, getKeyAddressFromPkcPrivateKey(key), { nowSeconds: Infinity })
+-                            .outcome === "valid")) {
++                // Bitbones allows any ticker. Only a signed pre-v8 proof may select the old
++                // tipping wallet. A leftover proof must never undo a later rotation.
++                if (matchesLegacyEthAddress(key, wallets.eth?.address) ||
++                    (version < 8 && Object.values(wallets).some(wallet =>
++                        matchesLegacyEthAddress(key, wallet?.address) &&
++                        verifyAuthorWallet(wallet, getKeyAddressFromPkcPrivateKey(key), { nowSeconds: Infinity }).outcome === "valid"
++                    ))) {
+                     account.ethWalletDerivation = "legacy";
+                 }
+             }

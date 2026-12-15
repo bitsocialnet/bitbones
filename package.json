@@ -144,6 +144,7 @@
     "portless": "0.17.0"
   },
   "resolutions": {
+    "@bitsocial/bitsocial-react-hooks@npm:0.8.0": "patch:@bitsocial/bitsocial-react-hooks@npm%3A0.8.0#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.8.0-969368b69d.patch",
     "@pkcprotocol/pkc-js": "0.0.187",
     "@libp2p/gossipsub": "17.2.1",
     "@libp2p/kad-dht": "16.4.4",

@@ -45,6 +45,7 @@ import {
   getPendingNonce,
   getNonceAfter,
   getSignedNonce,
+  getTipsSharingNonces,
   getTokenInfo,
   isTransactionKnown,
   isTransferDead,
@@ -413,9 +414,8 @@ const withoutTransactions = (pendingTip: PendingTip, positions: Set<number>): Pe
 // it was sent. It is dropped as dead once another transaction takes its nonce. An answer that can't be read
 // counts it, which at worst leaves a gap that continuing the earlier tip fills.
 const getNextNonce = async (rpcUrl: string, address: string, pendingTip: PendingTip): Promise<number> => {
-  const saved = Object.values(readStoredPendingTips()).flatMap((other) =>
-    pendingTip.accountId && other.accountId === pendingTip.accountId && other.chainId === pendingTip.chainId ? getTransactions(other) : [],
-  );
+  const related = await getTipsSharingNonces({ chainId: pendingTip.chainId, senderAddress: address }, Object.values(readStoredPendingTips()));
+  const saved = related.flatMap(getTransactions);
   const seen = await Promise.all(
     saved.map(async ({ hash, raw }) => (hash && raw && (await isTransactionKnown(rpcUrl, hash).catch(() => true)) ? getNonceAfter(raw) : 0)),
   );
@@ -1165,9 +1165,8 @@ const useTip = (comment: Comment | undefined, config: TippingConfig | undefined,
             raw ? Array.from({ length: getNonceAfter(raw) - getSignedNonce(raw) }, (_, index) => getSignedNonce(raw) + index) : [],
           );
         const stored = useTipStore.getState().pendingTips[parentCid];
-        const otherTips = Object.values(readStoredPendingTips()).flatMap((other) =>
-          other.parentCid !== parentCid && other.accountId === stored?.accountId && other.chainId === stored?.chainId ? [getNonces(other)] : [],
-        );
+        const related = stored ? await getTipsSharingNonces(stored, Object.values(readStoredPendingTips())) : [];
+        const otherTips = related.filter((other) => other.parentCid !== parentCid).map(getNonces);
         // Mined, whether it went through or not: a reverted tip and a failed fee have spent their nonces too.
         // What this page saw is lost on a reload, so the chain is asked where it can be: a tip mined long ago
         // must not be held back, least of all where it can't be continued.

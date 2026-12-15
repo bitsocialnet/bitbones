@@ -49,7 +49,7 @@ const section = (title, lines) => {
 
 const downloads = [
   (dmg || winSetup || winPortable || appImage) &&
-    '> **Desktop community hosts** should stop all apps sharing the node and [back up the entire PKC data directory](https://github.com/bitsocialnet/bitbones/blob/master/README.md#download) before the first launch. The migration to database version 53 permanently removes some records, including old-format posts and all their replies on databases older than version 52.',
+    '> **Desktop community hosts** should stop all apps sharing the node and [back up the entire PKC data directory](https://github.com/bitsocialnet/bitbones/blob/master/README.md#download) before installing or launching the update. On Windows, Setup.exe can launch the app automatically. The migration to database version 53 permanently removes some records, including old-format posts and all their replies on databases older than version 52.',
   section('macOS', [dmg && `- [Download DMG](${linkTo(dmg)})`]),
   section('Windows', [
     winSetup && `- Installer: [Download EXE](${linkTo(winSetup)})`,

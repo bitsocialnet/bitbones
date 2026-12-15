@@ -1259,6 +1259,32 @@ __metadata:
   languageName: node
   linkType: hard
 
+"@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.8.0#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.8.0-969368b69d.patch::locator=bitbones%40workspace%3A.":
+  version: 0.8.0
+  resolution: "@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.8.0#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.8.0-969368b69d.patch::version=0.8.0&hash=730360&locator=bitbones%40workspace%3A."
+  dependencies:
+    "@bitsocial/bso-resolver": "npm:0.3.2"
+    "@bitsocial/wordfilter-challenge": "npm:0.5.0"
+    "@noble/curves": "npm:2.4.0"
+    "@noble/hashes": "npm:2.4.0"
+    "@pkcprotocol/pkc-js": "npm:0.0.187"
+    "@pkcprotocol/pkc-logger": "npm:0.3.1"
+    ethers: "npm:5.8.0"
+    localforage: "npm:1.10.0"
+    multiformats: "npm:13.4.2"
+    peer-id: "npm:0.16.0"
+    quick-lru: "npm:5.1.1"
+    safe-stable-stringify: "npm:2.4.3"
+    typestub-ipfs-only-hash: "npm:4.0.0"
+    uint8arrays: "npm:3.1.1"
+    uuid: "npm:14.0.3"
+    zustand: "npm:4.5.7"
+  peerDependencies:
+    react: ">=16.8"
+  checksum: 10c0/4219aa582cc8d583fffc3e534ef4fc9f8a311ed2d0a115a55a1d6741704489ab1bc0a57703706b572c18cfa4773464a9cd3538f929dfdb8ce8f59fa0dd103e84
+  languageName: node
+  linkType: hard
+
 "@bitsocial/bso-resolver@npm:0.3.2":
   version: 0.3.2
   resolution: "@bitsocial/bso-resolver@npm:0.3.2"

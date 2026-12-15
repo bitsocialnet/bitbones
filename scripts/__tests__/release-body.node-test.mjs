@@ -38,7 +38,7 @@ test('publishes the reviewed version only, preserving its notes and staged downl
     assert.doesNotMatch(result.stdout, /future changes|old changes/);
     assert.match(result.stdout, /releases\/download\/v0\.1\.0\/bitbones-html-0\.1\.0\.zip/);
     assert.match(result.stdout, /releases\/download\/v0\.1\.0\/bitbones-0\.1\.0-arm64\.dmg/);
-    assert.match(result.stdout, /back up the entire PKC data directory.*before the first launch/);
+    assert.match(result.stdout, /back up the entire PKC data directory.*before installing.*Setup\.exe/);
     assert.match(result.stdout, /This APK is \*\*unsigned\*\*/);
   }
 });

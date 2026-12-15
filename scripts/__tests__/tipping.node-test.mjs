@@ -66,6 +66,7 @@ import {
   getTokenInfo,
   getNonceAfter,
   getSignedNonce,
+  getTipsSharingNonces,
   isTransferDead,
   batchImplementation,
   sendsOneAtATime,
@@ -150,8 +151,45 @@ test('tips may resume only from their original address, including older tips wit
   assert.equal(isPendingTipSender(legacy), true);
   assert.equal(isPendingTipSender(current), false);
   assert.equal(isPendingTipSender(current, current.address), true);
+  assert.equal(isPendingTipSender(current, current.address.toLowerCase()), true);
   assert.equal(isPendingTipSender(current, legacy.address), false);
   assert.equal(isPendingTipSender(legacy, current.address), false);
+});
+
+test('nonce selection and discard dependencies follow the sender across rotation, even for old fee-only records', async () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  const txRaw = await privateKeyToAccount(legacy.privateKey).signTransaction({
+    type: 'eip1559',
+    chainId: 1,
+    nonce: 4,
+    to: current.address,
+    gas: 21000n,
+    maxFeePerGas: 3n,
+    maxPriorityFeePerGas: 1n,
+  });
+  const old = { accountId: 'a', chainId: 1, txRaw };
+  const feeOnly = { accountId: 'a', chainId: 1, fees: [{ raw: txRaw }] };
+  const fresh = { accountId: 'a', chainId: 1, senderAddress: current.address };
+  const stillLegacy = { accountId: 'a', chainId: 1, senderAddress: legacy.address.toLowerCase() };
+  const sameChain = [old, feeOnly, fresh, stillLegacy];
+  const saved = [...sameChain, { ...old, chainId: 10 }, { ...fresh, chainId: 10 }, { accountId: 'a', chainId: 1 }, { ...old, txRaw: '0xdead' }];
+  assert.deepEqual(await getTipsSharingNonces(fresh, saved), [fresh]);
+  assert.deepEqual(await getTipsSharingNonces(stillLegacy, saved), [old, feeOnly, stillLegacy]);
+  assert.deepEqual(await getTipsSharingNonces(old, saved), [old, feeOnly, stillLegacy]);
+  assert.deepEqual(await getTipsSharingNonces(feeOnly, saved), [old, feeOnly, stillLegacy]);
+
+  const nextNonce = async (tip) => Math.max(0, ...(await getTipsSharingNonces(tip, [old])).map((other) => getNonceAfter(other.txRaw)));
+  assert.equal(await nextNonce(fresh), 0);
+  assert.equal(await nextNonce(stillLegacy), 5);
+  const discard = async (tip) =>
+    getDiscardBlock(
+      [0],
+      (await getTipsSharingNonces(tip, [old])).map((other) => [getSignedNonce(other.txRaw)]),
+      false,
+    );
+  assert.equal(await discard(fresh), undefined);
+  assert.match(await discard(stillLegacy), /signed after this one/);
 });
 
 test('the old evm proof verifies for this signer but cannot undo rotation when an external eth wallet is linked', async () => {
@@ -1575,6 +1613,8 @@ test('a tip and its token fees are signed as one transaction the wallet sends to
     assert.equal(await sendsOneAtATime('http://127.0.0.1:1', wallet, [first.raw]), true);
     // the first batch uses two nonces, its own and the authorization's, and a later one uses one
     assert.equal(getNonceAfter(first.raw), 9);
+    const oldBatch = { chainId: 11155111, txRaw: first.raw };
+    assert.deepEqual(await getTipsSharingNonces({ chainId: 11155111, senderAddress: wallet }, [oldBatch]), [oldBatch]);
     assert.equal(getNonceAfter((await signBatch({ ...options, delegate: false })).raw), 8);
     assert.equal(later.data.toLowerCase(), data);
     // coin moved by an inner call is no tip and no fee under tipping/v1
