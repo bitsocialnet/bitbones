@@ -5,10 +5,12 @@ import { createServer } from 'node:http';
 import { after, test } from 'node:test';
 import { getAddress, keccak256, parseTransaction, recoverMessageAddress } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { getKeyAddressFromPkcPrivateKey, matchesLegacyEthAddress } from '@bitsocial/bitsocial-react-hooks/author-wallet-proof';
 import {
   buildTipClaim,
   formatTokenAmount,
-  getEthPrivateKeyFromSignerPrivateKey,
+  getInAppWallet,
+  isPendingTipSender,
   getKeyAddressFromPublicKey,
   getMiningStatus,
   getOwedFees,
@@ -64,6 +66,8 @@ import {
   getTokenInfo,
   getNonceAfter,
   getSignedNonce,
+  getPendingTipSenderAddress,
+  getTipsSharingNonces,
   isTransferDead,
   batchImplementation,
   sendsOneAtATime,
@@ -125,9 +129,103 @@ test('the key address of a public key matches the one pkc-js derives', () => {
   assert.equal(getKeyAddressFromPublicKey('not base64 !'), undefined);
 });
 
-test('the in-app wallet key is the 32 signer bytes as hex', () => {
-  assert.equal(getEthPrivateKeyFromSignerPrivateKey(btoa(String.fromCharCode(...Array(32).fill(1)))), `0x${'01'.repeat(32)}`);
-  assert.equal(getEthPrivateKeyFromSignerPrivateKey(btoa('short')), undefined);
+// Seed 1 is also a known secp256k1 key. Its legacy and HKDF addresses must stay distinct even after caching.
+const signer = { privateKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=', publicKey: 'TLWr9q15+/WrvMr8wmnYXNJlHtS4hbWGnyQa7fCluik=' };
+const migrated = { signer, ethWalletDerivation: 'legacy', signerSeedExposed: true };
+const rotated = { ...migrated, ethWalletDerivation: 'hkdf-v1' };
+
+test('the in-app wallet preserves the migrated address and changes on rotation with the same signer', () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  assert.equal(legacy.address, '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
+  assert.equal(current.address, '0xdBfdca8C361C5C77B654feb98faa3F52Ec6732Ac');
+  assert.equal(getInAppWallet({ signer }).address, current.address);
+  assert.equal(getInAppWallet({ ...migrated, signerSeedExposed: false }).address, current.address);
+  assert.equal(getInAppWallet(migrated).address, legacy.address);
+  assert.equal(getInAppWallet({ signer: { privateKey: btoa('short') } }), undefined);
+  assert.equal(getInAppWallet({ ...migrated, signer: { privateKey: btoa(String.fromCharCode(...Array(32).fill(0))) } }), undefined);
+});
+
+test('new transfers may be signed only by the original tip sender, including older tips with no stored sender', () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  assert.equal(isPendingTipSender(legacy), true);
+  assert.equal(isPendingTipSender(current), false);
+  assert.equal(isPendingTipSender(current, current.address), true);
+  assert.equal(isPendingTipSender(current, current.address.toLowerCase()), true);
+  assert.equal(isPendingTipSender(current, legacy.address), false);
+  assert.equal(isPendingTipSender(legacy, current.address), false);
+});
+
+test('a fully signed tip can resume after rotation without the new wallet signing or supplying its address', async () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  const txRaw = await privateKeyToAccount(legacy.privateKey).signTransaction({
+    type: 'eip1559',
+    chainId: 1,
+    nonce: 0,
+    to: current.address,
+    gas: 21000n,
+    maxFeePerGas: 3n,
+    maxPriorityFeePerGas: 1n,
+  });
+  const saved = { chainId: 1, txRaw, txHash: keccak256(txRaw) };
+  for (const tip of [saved, { ...saved, senderAddress: legacy.address }]) {
+    assert.equal(isPendingTipSender(current, tip.senderAddress), false);
+    assert.deepEqual(getTipSendPlan(tip), { sendFees: [], sendTip: false });
+    assert.equal(await getPendingTipSenderAddress(tip), legacy.address.toLowerCase());
+  }
+  assert.equal(await getPendingTipSenderAddress({ chainId: 1, txHash: saved.txHash }), undefined);
+});
+
+test('nonce selection and discard dependencies follow the sender across rotation, even for old fee-only records', async () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  const txRaw = await privateKeyToAccount(legacy.privateKey).signTransaction({
+    type: 'eip1559',
+    chainId: 1,
+    nonce: 4,
+    to: current.address,
+    gas: 21000n,
+    maxFeePerGas: 3n,
+    maxPriorityFeePerGas: 1n,
+  });
+  const old = { accountId: 'a', chainId: 1, txRaw };
+  const feeOnly = { accountId: 'a', chainId: 1, fees: [{ raw: txRaw }] };
+  const fresh = { accountId: 'a', chainId: 1, senderAddress: current.address };
+  const stillLegacy = { accountId: 'a', chainId: 1, senderAddress: legacy.address.toLowerCase() };
+  const sameChain = [old, feeOnly, fresh, stillLegacy];
+  const saved = [...sameChain, { ...old, chainId: 10 }, { ...fresh, chainId: 10 }, { accountId: 'a', chainId: 1 }, { ...old, txRaw: '0xdead' }];
+  assert.deepEqual(await getTipsSharingNonces(fresh, saved), [fresh]);
+  assert.deepEqual(await getTipsSharingNonces(stillLegacy, saved), [old, feeOnly, stillLegacy]);
+  assert.deepEqual(await getTipsSharingNonces(old, saved), [old, feeOnly, stillLegacy]);
+  assert.deepEqual(await getTipsSharingNonces(feeOnly, saved), [old, feeOnly, stillLegacy]);
+
+  const nextNonce = async (tip) => Math.max(0, ...(await getTipsSharingNonces(tip, [old])).map((other) => getNonceAfter(other.txRaw)));
+  assert.equal(await nextNonce(fresh), 0);
+  assert.equal(await nextNonce(stillLegacy), 5);
+  const discard = async (tip) =>
+    getDiscardBlock(
+      [0],
+      (await getTipsSharingNonces(tip, [old])).map((other) => [getSignedNonce(other.txRaw)]),
+      false,
+    );
+  assert.equal(await discard(fresh), undefined);
+  assert.match(await discard(stillLegacy), /signed after this one/);
+});
+
+test('the old evm proof verifies for this signer but cannot undo rotation when an external eth wallet is linked', async () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  const eth = await createWallet(signer.publicKey);
+  const evm = await createWalletOf(privateKeyToAccount(legacy.privateKey), signer.publicKey);
+  const keyAddress = getKeyAddressFromPkcPrivateKey(signer.privateKey);
+  assert.equal(matchesLegacyEthAddress(signer.privateKey, evm.address), true);
+  assert.equal(verifyWalletProof(evm, keyAddress).outcome, 'valid');
+  const author = { wallets: { eth, evm } };
+  assert.equal(getInAppWallet({ ...migrated, author }).address, legacy.address);
+  assert.equal(getInAppWallet({ ...rotated, author }).address, current.address);
+  assert.equal(getInAppWallet({ signer, author }).address, current.address);
 });
 
 const secp256k1Order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
@@ -1537,6 +1635,8 @@ test('a tip and its token fees are signed as one transaction the wallet sends to
     assert.equal(await sendsOneAtATime('http://127.0.0.1:1', wallet, [first.raw]), true);
     // the first batch uses two nonces, its own and the authorization's, and a later one uses one
     assert.equal(getNonceAfter(first.raw), 9);
+    const oldBatch = { chainId: 11155111, txRaw: first.raw };
+    assert.deepEqual(await getTipsSharingNonces({ chainId: 11155111, senderAddress: wallet }, [oldBatch]), [oldBatch]);
     assert.equal(getNonceAfter((await signBatch({ ...options, delegate: false })).raw), 8);
     assert.equal(later.data.toLowerCase(), data);
     // coin moved by an inner call is no tip and no fee under tipping/v1

@@ -11,10 +11,11 @@ import {
   http,
   keccak256,
   parseTransaction,
+  recoverTransactionAddress,
   TransactionNotFoundError,
   TransactionReceiptNotFoundError,
 } from 'viem';
-import type { Address, Hash, Hex, PublicClient } from 'viem';
+import type { Address, Hash, Hex, PublicClient, TransactionSerialized } from 'viem';
 import { privateKeyToAccount } from 'viem/accounts';
 import type { Tip, TipTokenType } from './tipping';
 
@@ -512,6 +513,36 @@ export const ensureBroadcast = async (rpcUrl: string, { hash, raw }: SignedTrans
 
 export const isTransactionKnown = (rpcUrl: string, hash: string): Promise<boolean> => isKnown(getPublicClient(rpcUrl), hash as Hash);
 
+interface TipSender {
+  chainId: number;
+  senderAddress?: string;
+  txRaw?: string;
+  fees?: { raw?: string }[];
+}
+
+// Records saved before wallet rotation had no sender field. Their signed tip or first signed fee
+// identifies the legacy sender even after a rotation. Without a signed transaction they hold no nonce.
+export const getPendingTipSenderAddress = async (tip: TipSender): Promise<string | undefined> => {
+  if (typeof tip.senderAddress === 'string') return tip.senderAddress.toLowerCase();
+  const raw = tip.txRaw ?? tip.fees?.find((fee) => fee?.raw)?.raw;
+  if (!raw) return undefined;
+  try {
+    return (await recoverTransactionAddress({ serializedTransaction: raw as TransactionSerialized })).toLowerCase();
+  } catch {
+    // A corrupt record must not block every sender on its chain.
+    return undefined;
+  }
+};
+
+// Nonces belong to one sending address on one chain, regardless of the account's current wallet.
+export const getTipsSharingNonces = async <T extends TipSender>(tip: TipSender, saved: T[]): Promise<T[]> => {
+  const sender = await getPendingTipSenderAddress(tip);
+  if (!sender) return [];
+  const sameChain = saved.filter((other) => other.chainId === tip.chainId);
+  const senders = await Promise.all(sameChain.map(getPendingTipSenderAddress));
+  return sameChain.filter((_, index) => senders[index] === sender);
+};
+
 // The nonce a signed transaction takes
 export const getSignedNonce = (raw: string): number => parseTransaction(raw as Hex).nonce ?? 0;
 
@@ -613,8 +644,6 @@ export const waitForTransaction = async (rpcUrl: string, hash: string, expectedT
     assertTransferred(deep, hash, expectedTransfer);
   }
 };
-
-export const getWalletAddress = (privateKey: Hex): Address => privateKeyToAccount(privateKey).address;
 
 export const signWalletMessage = (privateKey: Hex, message: string): Promise<Hex> => privateKeyToAccount(privateKey).signMessage({ message });
 

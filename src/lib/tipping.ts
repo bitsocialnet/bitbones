@@ -1,9 +1,16 @@
 // Pure logic for the tipping/v1 contract and the author wallet proof. No React, no network, and no
 // relative imports, so scripts/__tests__/tipping.node-test.mjs can import this file directly.
-import { concatHex, formatUnits, isAddress, keccak256, parseUnits, stringToHex } from 'viem';
+import memoize from 'memoizee';
+import { concatHex, formatUnits, isAddress, keccak256, parseUnits, stringToHex, toHex } from 'viem';
+import { privateKeyToAccount } from 'viem/accounts';
 import type { Address, Hash, Hex } from 'viem';
-import type { Community } from '@bitsocial/bitsocial-react-hooks';
-import { AUTHOR_WALLET_PROOF_CLOCK_ALLOWANCE_SECONDS, getWalletMessageToSign, verifyAuthorWallet } from '@bitsocial/bitsocial-react-hooks/author-wallet-proof';
+import type { Account, Community } from '@bitsocial/bitsocial-react-hooks';
+import {
+  AUTHOR_WALLET_PROOF_CLOCK_ALLOWANCE_SECONDS,
+  deriveEthPrivateKey,
+  getWalletMessageToSign,
+  verifyAuthorWallet,
+} from '@bitsocial/bitsocial-react-hooks/author-wallet-proof';
 
 // ---------------------------------------------------------------------------------------------
 // author wallet proof
@@ -56,20 +63,37 @@ export const getKeyAddressFromPublicKey = (publicKeyBase64: string): string | un
   return base58Encode(Uint8Array.from([0x00, 0x24, 0x08, 0x01, 0x12, 0x20, ...publicKey]));
 };
 
-// The in-app wallet is the account's own signing key reused as a secp256k1 key, which is how the
-// hooks library derives the wallet it attaches to every new account.
-export const getEthPrivateKeyFromSignerPrivateKey = (privateKeyBase64: string): Hex | undefined => {
-  let privateKey: Uint8Array;
-  try {
-    privateKey = base64ToBytes(privateKeyBase64);
-  } catch {
-    return undefined;
-  }
-  if (privateKey.length !== 32) {
-    return undefined;
-  }
-  return `0x${Array.from(privateKey, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+export interface InAppWallet {
+  privateKey: Hex;
+  address: Address;
+  legacy: boolean;
+}
+
+// The same account seed can have a different wallet after rotation.
+const walletForKey = memoize(
+  (seed: string, legacy: boolean): InAppWallet | undefined => {
+    try {
+      const privateKey = legacy ? toHex(base64ToBytes(seed)) : deriveEthPrivateKey(seed);
+      if (privateKey.length !== 66) return undefined;
+      return { privateKey, address: privateKeyToAccount(privateKey).address, legacy };
+    } catch {
+      return undefined;
+    }
+  },
+  { max: 2 },
+);
+
+export const getInAppWallet = (account: Account | undefined): InAppWallet | undefined => {
+  const seed: unknown = account?.signer?.privateKey;
+  if (typeof seed !== 'string' || !seed) return undefined;
+  // Only hooks' migration can opt an account into the old wallet. A linked evm proof
+  // can outlive explicit rotation, even when an external wallet later replaces eth.
+  return walletForKey(seed, account?.ethWalletDerivation === 'legacy' && account.signerSeedExposed === true);
 };
+
+// Tips saved before sender addresses were recorded always used the legacy wallet.
+export const isPendingTipSender = (wallet: InAppWallet, senderAddress?: string): boolean =>
+  senderAddress === undefined ? wallet.legacy : typeof senderAddress === 'string' && wallet.address.toLowerCase() === senderAddress.toLowerCase();
 
 export interface WalletProof {
   address: string;

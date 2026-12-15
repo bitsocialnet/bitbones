@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url';
 import { readFileSync, readdirSync } from 'node:fs';
 
 const dirname = path.dirname(fileURLToPath(import.meta.url));
-const version = JSON.parse(readFileSync(path.join(dirname, '..', 'package.json'), 'utf8')).version;
+const { version, dependencies } = JSON.parse(readFileSync(path.join(dirname, '..', 'package.json'), 'utf8'));
 
 // Release preparation generates and reviews CHANGELOG.md. Publish that exact version's
 // section so reviewed wording is preserved and notes cannot spill into a previous release.
@@ -48,6 +48,9 @@ const section = (title, lines) => {
 };
 
 const downloads = [
+  dependencies?.['@pkcprotocol/pkc-js'] === '0.0.187' &&
+    (dmg || winSetup || winPortable || appImage) &&
+    '> **Desktop community hosts** with databases older than version 53 should stop all apps sharing the node and [back up the entire PKC data directory](https://github.com/bitsocialnet/bitbones/blob/master/README.md#download) before installing or launching the update. On Windows, Setup.exe can launch the app automatically. The migration to database version 53 permanently removes some records, including old-format posts and all their replies on databases older than version 52.',
   section('macOS', [dmg && `- [Download DMG](${linkTo(dmg)})`]),
   section('Windows', [
     winSetup && `- Installer: [Download EXE](${linkTo(winSetup)})`,
