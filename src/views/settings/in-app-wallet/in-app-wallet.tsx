@@ -146,7 +146,7 @@ const InAppWallet = () => {
         <input aria-label='In-app wallet address' readOnly value={inAppWallet.address} size={44} />
         <button onClick={() => navigator.clipboard.writeText(inAppWallet.address)}>copy</button>
       </div>
-      <div>its key is this account's key, kept in this browser: deposit only what you mean to tip, plus the chain's coin for gas.</div>
+      <div>this browser holds the wallet key. deposit only what you mean to tip, plus the chain's coin for gas.</div>
       <ProofStatus account={account} />
       {chainIds.map((chainId) => (
         <ChainRpcUrl key={chainId} chainId={chainId} accountRpcUrl={getTippingRpcUrl(chainId, account.chainProviders)} />

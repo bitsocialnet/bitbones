@@ -1233,16 +1233,16 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@bitsocial/bitsocial-react-hooks@npm:0.5.1":
-  version: 0.5.1
-  resolution: "@bitsocial/bitsocial-react-hooks@npm:0.5.1"
+"@bitsocial/bitsocial-react-hooks@npm:0.8.0":
+  version: 0.8.0
+  resolution: "@bitsocial/bitsocial-react-hooks@npm:0.8.0"
   dependencies:
-    "@bitsocial/bso-resolver": "npm:0.2.0"
+    "@bitsocial/bso-resolver": "npm:0.3.2"
+    "@bitsocial/wordfilter-challenge": "npm:0.5.0"
     "@noble/curves": "npm:2.4.0"
     "@noble/hashes": "npm:2.4.0"
-    "@pkcprotocol/pkc-js": "npm:0.0.171"
-    "@pkcprotocol/pkc-logger": "npm:0.1.0"
-    "@pkcprotocol/pkc-logger-v3": "npm:@pkcprotocol/pkc-logger@0.3.1"
+    "@pkcprotocol/pkc-js": "npm:0.0.187"
+    "@pkcprotocol/pkc-logger": "npm:0.3.1"
     ethers: "npm:5.8.0"
     localforage: "npm:1.10.0"
     multiformats: "npm:13.4.2"
@@ -1255,21 +1255,33 @@ __metadata:
     zustand: "npm:4.5.7"
   peerDependencies:
     react: ">=16.8"
-  checksum: 10c0/5710412c5cd59cf1c570add8edde29a507d1608adf2474e9f5f95b7968fa07267e2f88c3f92e025e95f2476223592a00edf7f47c2680d3a667ef99adbe4b20b3
+  checksum: 10c0/817c9d83f4016903e75a2d608b7019ef915756181137f0701a3f6fd223ac6055af11a2215473d02f2e6a83fc00ff34fe4d903f197013ccde423a82b8e7a65c81
   languageName: node
   linkType: hard
 
-"@bitsocial/bso-resolver@npm:0.2.0":
-  version: 0.2.0
-  resolution: "@bitsocial/bso-resolver@npm:0.2.0"
+"@bitsocial/bso-resolver@npm:0.3.2":
+  version: 0.3.2
+  resolution: "@bitsocial/bso-resolver@npm:0.3.2"
   dependencies:
-    viem: "npm:2.58.8"
+    viem: "npm:2.58.10"
   peerDependencies:
-    "@pkcprotocol/pkc-js": ">=0.0.165"
+    "@pkcprotocol/pkc-js": ">=0.0.175"
   peerDependenciesMeta:
     "@pkcprotocol/pkc-js":
       optional: true
-  checksum: 10c0/4cb1cb7b8e450143bda399a32480db7ad405b1ae62d35e5392427ea6122a078becfe899efdab86ef29b86ba80ec304690c8ff41daa027ac5eac7f7fea7cd723b
+  checksum: 10c0/1c52ceedc6b8a9db457bb941a40d606dab5a4918c42e344da2523cffec606338db1ceb4ac620012520017027cc22af80ba12e08c39e4250491fa027bdfad4fd0
+  languageName: node
+  linkType: hard
+
+"@bitsocial/wordfilter-challenge@npm:0.5.0":
+  version: 0.5.0
+  resolution: "@bitsocial/wordfilter-challenge@npm:0.5.0"
+  peerDependencies:
+    "@pkcprotocol/pkc-js": ">=0.0.171"
+  peerDependenciesMeta:
+    "@pkcprotocol/pkc-js":
+      optional: true
+  checksum: 10c0/6a8f1e79fd4f7c639e3d1bfe7bbadf820720897962ad5ce4ffe0b1975b709413ab857244131a64b56c78c1e8fd98b5d7cc4bdb62c07e782aca71c18142a266f6
   languageName: node
   linkType: hard
 
@@ -5672,9 +5684,47 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@pkcprotocol/pkc-js@npm:0.0.171":
-  version: 0.0.171
-  resolution: "@pkcprotocol/pkc-js@npm:0.0.171"
+"@pkcprotocol/kubo-rpc-client@npm:7.1.0-pkc.10":
+  version: 7.1.0-pkc.10
+  resolution: "@pkcprotocol/kubo-rpc-client@npm:7.1.0-pkc.10"
+  dependencies:
+    "@ipld/dag-cbor": "npm:^10.0.1"
+    "@ipld/dag-json": "npm:^11.0.0"
+    "@ipld/dag-pb": "npm:^4.0.0"
+    "@libp2p/crypto": "npm:^5.0.0"
+    "@libp2p/interface": "npm:^3.0.2"
+    "@libp2p/logger": "npm:^6.0.5"
+    "@libp2p/peer-id": "npm:^6.0.3"
+    "@multiformats/multiaddr": "npm:^13.0.1"
+    "@multiformats/multiaddr-to-uri": "npm:^12.0.0"
+    any-signal: "npm:4.2.0"
+    blob-to-it: "npm:^3.0.0"
+    browser-readablestream-to-it: "npm:^2.0.5"
+    dag-jose: "npm:^5.0.0"
+    err-code: "npm:^3.0.1"
+    ipfs-unixfs: "npm:^13.0.0"
+    iso-url: "npm:^1.2.1"
+    it-all: "npm:^3.0.4"
+    it-first: "npm:^3.0.4"
+    it-glob: "npm:^3.0.1"
+    it-last: "npm:^3.0.4"
+    it-map: "npm:^3.0.5"
+    it-peekable: "npm:^3.0.3"
+    it-to-stream: "npm:^1.0.0"
+    merge-options: "npm:^3.0.4"
+    multiformats: "npm:^14.0.0"
+    nanoid: "npm:^5.0.7"
+    parse-duration: "npm:^2.1.2"
+    uint8arrays: "npm:^6.1.1"
+    undici: "npm:8.14.1"
+    wherearewe: "npm:^2.0.1"
+  checksum: 10c0/b39ca00f604aff47a82f13279dc4f977ac88ec56392e833876eedc7437eb8f778450e6d31cb352a4da3491aed55993fb3c490d84f0fe3b1aa829a96e68784209
+  languageName: node
+  linkType: hard
+
+"@pkcprotocol/pkc-js@npm:0.0.187":
+  version: 0.0.187
+  resolution: "@pkcprotocol/pkc-js@npm:0.0.187"
   dependencies:
     "@enhances/with-resolvers": "npm:0.0.5"
     "@helia/bitswap": "npm:4.0.20"
@@ -5696,6 +5746,7 @@ __metadata:
     "@multiformats/murmur3": "npm:2.2.5"
     "@noble/curves": "npm:2.4.0"
     "@noble/hashes": "npm:2.4.0"
+    "@pkcprotocol/kubo-rpc-client": "npm:7.1.0-pkc.10"
     "@pkcprotocol/pkc-logger": "npm:0.3.1"
     "@types/better-sqlite3": "npm:7.6.13"
     assert: "npm:2.1.0"
@@ -5717,13 +5768,12 @@ __metadata:
     it-last: "npm:3.0.11"
     js-sha256: "npm:0.11.1"
     js-sha512: "npm:0.9.0"
-    kubo-rpc-client: "npm:7.1.0"
     libp2p: "npm:3.5.1"
     limiter-es6-compat: "npm:2.1.2"
     localforage: "npm:1.10.0"
     lodash.merge: "npm:4.6.2"
     multiformats: "npm:14.0.7"
-    node-forge: "npm:1.4.2"
+    node-forge: "npm:1.4.4"
     open-graph-scraper: "npm:6.11.0"
     p-limit: "npm:7.3.0"
     p-retry: "npm:8.0.0"
@@ -5737,31 +5787,21 @@ __metadata:
     tiny-typed-emitter: "npm:2.1.0"
     tinycache: "npm:1.1.2"
     ts-custom-error: "npm:3.3.1"
-    typestub-ipfs-only-hash: "npm:4.0.0"
     uint8arrays: "npm:6.1.1"
-    undici: "npm:8.12.3"
+    undici: "npm:8.14.1"
     uuid: "npm:14.0.3"
-    ws: "npm:8.22.0"
+    ws: "npm:8.23.1"
     zod: "npm:4.6.7"
-  checksum: 10c0/55cafc51e4cdfe54a1ea0689e50d2e01352dd257979f8b2a952aae967e7a6861730198d448eb211f3a27e095c9db328d94be1f68630b40d97944acd7261880d5
+  checksum: 10c0/4f8ae05aa3db921e3d1f23e88a6e1ddcccd01110489ef61eaa3a7a6a602f218404988494d135235195cecbd5a8648f80ac81a90276b69f248140fa1ad11cf613
   languageName: node
   linkType: hard
 
-"@pkcprotocol/pkc-logger-v3@npm:@pkcprotocol/pkc-logger@0.3.1, @pkcprotocol/pkc-logger@npm:0.3.1":
+"@pkcprotocol/pkc-logger@npm:0.3.1":
   version: 0.3.1
   resolution: "@pkcprotocol/pkc-logger@npm:0.3.1"
   dependencies:
     debug: "npm:4.4.3"
   checksum: 10c0/902aefb362b36801234d52c466401ae9d300750d5ac89ee7a48e0c1ee3c64612f6db92f40d81d9093de7b1b45e3b5bc69630f30fa1d375815d7053e9ddd43220
-  languageName: node
-  linkType: hard
-
-"@pkcprotocol/pkc-logger@npm:0.1.0":
-  version: 0.1.0
-  resolution: "@pkcprotocol/pkc-logger@npm:0.1.0"
-  dependencies:
-    debug: "npm:4.4.3"
-  checksum: 10c0/f37dad95e940685d0afa5f3dbecf6dd172bcb9985890807d5d1d09151516e7b8c58f551daaa5c7830e56b9a674fe6b3f4ec4d882d2d9e84a34031a73ed24aa31
   languageName: node
   linkType: hard
 
@@ -6951,7 +6991,7 @@ __metadata:
   languageName: node
   linkType: hard
 
-"any-signal@npm:^4.1.1, any-signal@npm:^4.2.0":
+"any-signal@npm:4.2.0, any-signal@npm:^4.1.1, any-signal@npm:^4.2.0":
   version: 4.2.0
   resolution: "any-signal@npm:4.2.0"
   checksum: 10c0/765b8fd5270320bb1fd612cc9890cecb58ab044adc6d20e5ed35a2fc0d63fc09ec50abf513a2b75ef5fb9a81666dcdf60eb2b28f281d09859c06f8d10c9d3b34
@@ -7315,8 +7355,8 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "bitbones@workspace:."
   dependencies:
-    "@bitsocial/bitsocial-react-hooks": "npm:0.5.1"
-    "@bitsocial/bso-resolver": "npm:0.2.0"
+    "@bitsocial/bitsocial-react-hooks": "npm:0.8.0"
+    "@bitsocial/bso-resolver": "npm:0.3.2"
     "@capacitor/android": "npm:7.6.9"
     "@capacitor/app": "npm:7.0.1"
     "@capacitor/cli": "npm:7.6.9"
@@ -7330,7 +7370,7 @@ __metadata:
     "@electron-forge/maker-zip": "npm:7.8.0"
     "@electron/rebuild": "npm:3.7.2"
     "@floating-ui/react": "npm:0.27.20"
-    "@pkcprotocol/pkc-js": "npm:0.0.171"
+    "@pkcprotocol/pkc-js": "npm:0.0.187"
     "@playwright/cli": "npm:0.1.24"
     "@reforged/maker-appimage": "npm:5.1.1"
     "@types/memoizee": "npm:0.4.12"
@@ -7346,7 +7386,7 @@ __metadata:
     cross-spawn: "npm:7.0.6"
     cz-conventional-changelog: "npm:3.3.0"
     debug: "npm:4.4.3"
-    electron: "npm:44.9.3"
+    electron: "npm:44.12.2"
     electron-context-menu: "npm:3.3.0"
     electron-is-dev: "npm:2.0.0"
     element-source: "npm:0.0.5"
@@ -7384,7 +7424,7 @@ __metadata:
     tar: "npm:7.5.23"
     tcp-port-used: "npm:1.0.3"
     typescript: "npm:7.0.2"
-    viem: "npm:2.58.8"
+    viem: "npm:2.58.10"
     vite: "npm:8.3.8"
     vite-plugin-node-polyfills: "npm:0.28.0"
     vite-plugin-pwa: "npm:1.3.0"
@@ -9229,15 +9269,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"electron-fetch@npm:^1.9.1":
-  version: 1.9.1
-  resolution: "electron-fetch@npm:1.9.1"
-  dependencies:
-    encoding: "npm:^0.1.13"
-  checksum: 10c0/650d91e7957ed9d7e054a5cf2d3f57ed2fae859cbe51e6910b75699f33fcf08a9cd812d418d14280da6fc58e6914dfc3177ca7b081308c4074326ced47409cd8
-  languageName: node
-  linkType: hard
-
 "electron-installer-dmg@npm:^5.0.1":
   version: 5.0.1
   resolution: "electron-installer-dmg@npm:5.0.1"
@@ -9287,9 +9318,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"electron@npm:44.9.3":
-  version: 44.9.3
-  resolution: "electron@npm:44.9.3"
+"electron@npm:44.12.2":
+  version: 44.12.2
+  resolution: "electron@npm:44.12.2"
   dependencies:
     "@electron-internal/extract-zip": "npm:^1.0.1"
     "@electron/get": "npm:^5.0.0"
@@ -9297,7 +9328,7 @@ __metadata:
   bin:
     electron: cli.js
     install-electron: install.js
-  checksum: 10c0/c3559aaa78f768dbf28b821b600e39e5753f4b316d3eeee30b2f1d72357c7d2a574fcd888353006a9f83968ac4fe2006071696078b23cbfcf1e23dabbc1f25fe
+  checksum: 10c0/b1dbad79f494d3070450d4d24d750e3e1b0b388f03eea3d33e615d03e1ec3e90b3d0dd4430d1d8759a10e15efe611b0050745f126f940db470d7d3b7171cdba4
   languageName: node
   linkType: hard
 
@@ -12777,45 +12808,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"kubo-rpc-client@npm:7.1.0":
-  version: 7.1.0
-  resolution: "kubo-rpc-client@npm:7.1.0"
-  dependencies:
-    "@ipld/dag-cbor": "npm:^10.0.1"
-    "@ipld/dag-json": "npm:^11.0.0"
-    "@ipld/dag-pb": "npm:^4.0.0"
-    "@libp2p/crypto": "npm:^5.0.0"
-    "@libp2p/interface": "npm:^3.0.2"
-    "@libp2p/logger": "npm:^6.0.5"
-    "@libp2p/peer-id": "npm:^6.0.3"
-    "@multiformats/multiaddr": "npm:^13.0.1"
-    "@multiformats/multiaddr-to-uri": "npm:^12.0.0"
-    any-signal: "npm:^4.1.1"
-    blob-to-it: "npm:^3.0.0"
-    browser-readablestream-to-it: "npm:^2.0.5"
-    dag-jose: "npm:^5.0.0"
-    electron-fetch: "npm:^1.9.1"
-    err-code: "npm:^3.0.1"
-    ipfs-unixfs: "npm:^13.0.0"
-    iso-url: "npm:^1.2.1"
-    it-all: "npm:^3.0.4"
-    it-first: "npm:^3.0.4"
-    it-glob: "npm:^3.0.1"
-    it-last: "npm:^3.0.4"
-    it-map: "npm:^3.0.5"
-    it-peekable: "npm:^3.0.3"
-    it-to-stream: "npm:^1.0.0"
-    merge-options: "npm:^3.0.4"
-    multiformats: "npm:^14.0.0"
-    nanoid: "npm:^5.0.7"
-    parse-duration: "npm:^2.1.2"
-    stream-to-it: "npm:^1.0.1"
-    uint8arrays: "npm:^6.1.1"
-    wherearewe: "npm:^2.0.1"
-  checksum: 10c0/aa85ea094a65086f5cde4e38456712935cd9a95eba42b0327ff677b4d691a97c588a4a633891abc21c78721c737015fa5709a964a39e54f6d607cb4d06ab39f9
-  languageName: node
-  linkType: hard
-
 "leven@npm:^3.1.0":
   version: 3.1.0
   resolution: "leven@npm:3.1.0"
@@ -14106,10 +14098,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"node-forge@npm:1.4.0":
-  version: 1.4.0
-  resolution: "node-forge@npm:1.4.0"
-  checksum: 10c0/67330a5f1f95257a4c8a93b7d555abe87b5f15e350123aa396c97a21a8ca94f9c6549008eb2c73668a91e0d7e3a905785acbd8f8bd0751c29401292011f8f8e1
+"node-forge@npm:1.4.4":
+  version: 1.4.4
+  resolution: "node-forge@npm:1.4.4"
+  checksum: 10c0/91916e521451b6d4b469213a8f17900d42cb13d49063a8401b6cf5456a4aec973917d8f41ee84edcf55b8f7f0ad77ba1852c01e3de59e023a2e1318f3973531f
   languageName: node
   linkType: hard
 
@@ -17269,15 +17261,6 @@ __metadata:
   languageName: node
   linkType: hard
 
-"stream-to-it@npm:^1.0.1":
-  version: 1.0.1
-  resolution: "stream-to-it@npm:1.0.1"
-  dependencies:
-    it-stream-types: "npm:^2.0.1"
-  checksum: 10c0/e90abc2e05ef6832cc52fbf48ec230a00883f53a00f9aa4968a7367d0f9cea97cc8e848b204dcaef8a04a2efe540cdd4c256ed0e6650321de4e449a7d554224f
-  languageName: node
-  linkType: hard
-
 "string-argv@npm:^0.3.1":
   version: 0.3.2
   resolution: "string-argv@npm:0.3.2"
@@ -18333,10 +18316,10 @@ __metadata:
   languageName: node
   linkType: hard
 
-"undici@npm:8.12.3":
-  version: 8.12.3
-  resolution: "undici@npm:8.12.3"
-  checksum: 10c0/714919e62b4160eea195fb35c7f5c4907235741e47bfde8a014ac58f6d24df13434e23400d7f48e2c455fd2b259d27f07fce514f04a5b4e99936ba62cbc4bb71
+"undici@npm:8.14.1":
+  version: 8.14.1
+  resolution: "undici@npm:8.14.1"
+  checksum: 10c0/ce604ad22d8387b49a97d4e264f7ced1ec8468129baed6da7a9787ee5c90738726d6f14cfc70b983e23c4911df9c6b2f5b4a321ee85520598c0f755e01692d76
   languageName: node
   linkType: hard
 
@@ -18593,9 +18576,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"viem@npm:2.58.8":
-  version: 2.58.8
-  resolution: "viem@npm:2.58.8"
+"viem@npm:2.58.10":
+  version: 2.58.10
+  resolution: "viem@npm:2.58.10"
   dependencies:
     "@noble/curves": "npm:1.9.1"
     "@noble/hashes": "npm:1.8.0"
@@ -18604,7 +18587,7 @@ __metadata:
     abitype: "npm:1.2.3"
     isows: "npm:1.0.7"
     ox: "npm:0.14.67"
-    ws: "npm:8.21.0"
+    ws: "npm:8.23.1"
   peerDependencies:
     mppx: ">=0.17.0"
     typescript: ">=5.0.4"
@@ -18613,7 +18596,7 @@ __metadata:
       optional: true
     typescript:
       optional: true
-  checksum: 10c0/ee3c9258c93200eef9ff19ca60e58a63d32354edfba671eb05ac6454eb988bf173ed07651a1de2acf2caf8f94d6b867e241b27eec791cd9f6bb6d6699f373711
+  checksum: 10c0/db4bd0e377c46ff6a0efcca6e436f47d06933b3fe802f69df79af9f2d3cfd52c82ef3c73448b954725680bf8160a2ab68535f4d49e1b1822be5c1ca46d035592
   languageName: node
   linkType: hard
 
@@ -19154,9 +19137,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"ws@npm:8.22.0":
-  version: 8.22.0
-  resolution: "ws@npm:8.22.0"
+"ws@npm:8.23.1":
+  version: 8.23.1
+  resolution: "ws@npm:8.23.1"
   peerDependencies:
     bufferutil: ^4.0.1
     utf-8-validate: ">=5.0.2"
@@ -19165,7 +19148,7 @@ __metadata:
       optional: true
     utf-8-validate:
       optional: true
-  checksum: 10c0/7304d14ef38898dd366a528a85e2da389c4eebf30f4ce8a007bd2dce6025f9b619cefe44fe2354f0bad0ec541b1c9a4da06a3f3e046ab56f01fd52d5784ecfb2
+  checksum: 10c0/32af99bf5f81d55a76446de997d4335e4a2597f2d70ed6e1955fad2df397f48ed076ccc26595980890b71da68e72bfa87f7a99f7a8d2e8f65f2a998ea32b8c68
   languageName: node
   linkType: hard
 

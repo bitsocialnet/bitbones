@@ -111,7 +111,10 @@ const AuthorAddress = () => {
 const AccountSettings = () => {
   const account = useAccount();
   const { accounts } = useAccounts();
-  const accountJson = useMemo(() => stringify({ account: { ...account, pkc: undefined, karma: undefined, unreadNotificationCount: undefined } }), [account]);
+  const accountJson = useMemo(
+    () => stringify({ account: { ...account, pkc: undefined, karma: undefined, karmaByCommunity: undefined, unreadNotificationCount: undefined } }),
+    [account],
+  );
 
   const [text, setText] = useState('');
 
@@ -123,7 +126,7 @@ const AccountSettings = () => {
   const saveAccount = async () => {
     try {
       const oldAccount = account;
-      const newAccount: Account = JSON.parse(text).account;
+      const { karma: _karma, karmaByCommunity: _karmaByCommunity, ...newAccount }: Account = JSON.parse(text).account;
       // force keeping the same id, makes it easier to copy paste
       await setAccount({ ...newAccount, id: account?.id });
       alert(`saved`);

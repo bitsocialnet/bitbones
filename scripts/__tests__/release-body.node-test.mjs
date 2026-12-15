@@ -38,6 +38,7 @@ test('publishes the reviewed version only, preserving its notes and staged downl
     assert.doesNotMatch(result.stdout, /future changes|old changes/);
     assert.match(result.stdout, /releases\/download\/v0\.1\.0\/bitbones-html-0\.1\.0\.zip/);
     assert.match(result.stdout, /releases\/download\/v0\.1\.0\/bitbones-0\.1\.0-arm64\.dmg/);
+    assert.match(result.stdout, /back up the entire PKC data directory.*before the first launch/);
     assert.match(result.stdout, /This APK is \*\*unsigned\*\*/);
   }
 });
@@ -46,7 +47,7 @@ test('does not describe a later release as the introduction of bitbones', async 
   const result = await render({ version: '0.1.1', changelog: '# 0.1.1\n\n### Bug Fixes\n\n* A later correction.\n' });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /A later correction/);
-  assert.doesNotMatch(result.stdout, /introduces bitbones/);
+  assert.doesNotMatch(result.stdout, /introduces bitbones|Desktop community hosts/);
 });
 
 test('rejects missing version notes instead of publishing another release section', async () => {

@@ -2,47 +2,18 @@ import { setAccount, useAccount } from '@bitsocial/bitsocial-react-hooks';
 import type { Account, Wallet } from '@bitsocial/bitsocial-react-hooks';
 import accountsStore from '@bitsocial/bitsocial-react-hooks/dist/stores/accounts/index.js';
 import { useEffect } from 'react';
-import type { Hex } from 'viem';
 import {
-  getEthPrivateKeyFromSignerPrivateKey,
+  getInAppWallet,
+  type InAppWallet,
   getKeyAddressFromPublicKey,
   getWalletMessageToSign,
   getWalletProofError,
   normalizeWalletSignature,
   walletSignatureType,
 } from '../lib/tipping';
-import { getWalletAddress, signWalletMessage } from '../lib/tipping-chain';
+import { signWalletMessage } from '../lib/tipping-chain';
 
-interface InAppWallet {
-  privateKey: Hex;
-  address: string;
-}
-
-const inAppWallets = new Map<string, InAppWallet>();
-
-// The wallet bitbones holds the key of: the account's own signing key used as an Ethereum key. The
-// hooks library links this wallet to every account it generates, as author.wallets.eth.
-export const getInAppWallet = (account: Account | undefined): InAppWallet | undefined => {
-  const signerPrivateKey: unknown = account?.signer?.privateKey;
-  if (typeof signerPrivateKey !== 'string') {
-    return undefined;
-  }
-  let wallet = inAppWallets.get(signerPrivateKey);
-  if (!wallet) {
-    const privateKey = getEthPrivateKeyFromSignerPrivateKey(signerPrivateKey);
-    if (!privateKey) {
-      return undefined;
-    }
-    try {
-      wallet = { privateKey, address: getWalletAddress(privateKey) };
-    } catch {
-      // not a key of the curve, such as the all-zero seed of a restored account: it has no in-app wallet
-      return undefined;
-    }
-    inAppWallets.set(signerPrivateKey, wallet);
-  }
-  return wallet;
-};
+export { getInAppWallet };
 
 // The account as the store holds it now. A hook's account is the one of its last render, and anything
 // awaited since may have changed it: an account saved from such a copy would undo that change.
@@ -106,10 +77,10 @@ export const ensureInAppWallet = async (callerAccount: Account | undefined): Pro
   const account = getCurrentAccount(callerAccount?.id) ?? callerAccount;
   // The caller goes on to sign with the key of its own copy. If the account's key was replaced meanwhile,
   // the wallet proven here would be another one than the wallet that pays, and the tip could not be claimed.
-  if (account?.signer?.privateKey !== callerAccount?.signer?.privateKey) {
+  const inAppWallet = getInAppWallet(account);
+  if (inAppWallet?.address !== getInAppWallet(callerAccount)?.address) {
     throw Error("this account's key was changed while the tip was prepared. Nothing was sent: start the tip again.");
   }
-  const inAppWallet = getInAppWallet(account);
   if (!account || !inAppWallet) {
     throw Error('this account has no in-app wallet');
   }

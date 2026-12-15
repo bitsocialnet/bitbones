@@ -19,6 +19,7 @@ import {
   getFlowAfterSettle,
   getFlowAfterStorageChange,
   isSameTip,
+  isPendingTipSender,
   getKeyAddressFromPublicKey,
   getPartyKeyAddress,
   getProvenWalletAddresses,
@@ -54,7 +55,7 @@ import {
 } from '../lib/tipping-chain';
 import type { GasFees } from '../lib/tipping-chain';
 import { alertChallengeVerificationFailed } from '../lib/utils';
-import { ensureInAppWallet, getInAppWallet } from './use-in-app-wallet';
+import { ensureInAppWallet, getCurrentAccount, getInAppWallet } from './use-in-app-wallet';
 import usePublishCommentWithAbandon from './use-publish-comment-with-abandon';
 import { getTippingRpcUrl } from './use-tipping-settings';
 
@@ -106,6 +107,7 @@ interface PendingFee {
 interface PendingTip {
   // the account that started the tip: its in-app wallet sent the transfers and its author publishes the claim
   accountId?: string;
+  senderAddress?: string;
   communityAddress: string;
   parentCid: string;
   postCid: string;
@@ -359,9 +361,12 @@ const getSender = async (account: Account | undefined, pendingTip: PendingTip) =
   }
   // the RPC may have been changed since the tip was started
   await ensureRpcChainId(rpcUrl, pendingTip.chainId);
-  const inAppWallet = getInAppWallet(account);
+  const inAppWallet = getInAppWallet(getCurrentAccount(account?.id));
   if (!inAppWallet) {
     throw Error('this account has no in-app wallet to pay from');
+  }
+  if (!isPendingTipSender(inAppWallet, pendingTip.senderAddress)) {
+    throw Error('this tip was started with a different wallet. Check earlier transfers before trying again.');
   }
   return { rpcUrl, privateKey: inAppWallet.privateKey, address: inAppWallet.address };
 };
@@ -901,6 +906,7 @@ const start = async (
   const confirmations = config.minConfirmations[chainId] ?? 1;
   const saved = useTipStore.getState().setPendingTip(parentCid, {
     accountId: account?.id,
+    senderAddress: inAppWallet.address,
     communityAddress: comment.communityAddress,
     parentCid,
     postCid: comment.postCid || parentCid,

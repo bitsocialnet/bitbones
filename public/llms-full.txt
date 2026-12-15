@@ -53,6 +53,11 @@ bitbones works like a browser's devtools for the [Bitsocial protocol](https://bi
 
 ## Download
 
+> [!WARNING]
+> **Hosting a community on desktop?** Before upgrading, stop all clients sharing the node and back up the entire PKC data directory. Migration to database version 53 permanently removes invalid posts and edits, along with records that have duplicate signatures. [Databases older than version 52](https://github.com/pkcprotocol/pkc-js/releases/tag/v0.0.177) also lose old-format posts, all their replies, and affected edits and moderation records. The temporary migration backup is deleted after success. If your database is older than version 37, open it once with pkc-js 0.0.171 after backing up and before upgrading.
+>
+> The default directory is `~/Library/Application Support/pkc` on macOS, `%LOCALAPPDATA%\pkc\Data` on Windows, and `~/.local/share/pkc` on Linux (`$XDG_DATA_HOME/pkc` if configured). An account export does not include this data.
+
 | Platform | Where | Notes |
 | --- | --- | --- |
 | Web | [bitbones.app](https://bitbones.app) | static client, content comes from peers |

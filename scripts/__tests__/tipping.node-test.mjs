@@ -5,10 +5,12 @@ import { createServer } from 'node:http';
 import { after, test } from 'node:test';
 import { getAddress, keccak256, parseTransaction, recoverMessageAddress } from 'viem';
 import { generatePrivateKey, privateKeyToAccount } from 'viem/accounts';
+import { getKeyAddressFromPkcPrivateKey, matchesLegacyEthAddress } from '@bitsocial/bitsocial-react-hooks/author-wallet-proof';
 import {
   buildTipClaim,
   formatTokenAmount,
-  getEthPrivateKeyFromSignerPrivateKey,
+  getInAppWallet,
+  isPendingTipSender,
   getKeyAddressFromPublicKey,
   getMiningStatus,
   getOwedFees,
@@ -125,9 +127,45 @@ test('the key address of a public key matches the one pkc-js derives', () => {
   assert.equal(getKeyAddressFromPublicKey('not base64 !'), undefined);
 });
 
-test('the in-app wallet key is the 32 signer bytes as hex', () => {
-  assert.equal(getEthPrivateKeyFromSignerPrivateKey(btoa(String.fromCharCode(...Array(32).fill(1)))), `0x${'01'.repeat(32)}`);
-  assert.equal(getEthPrivateKeyFromSignerPrivateKey(btoa('short')), undefined);
+// Seed 1 is also a known secp256k1 key. Its legacy and HKDF addresses must stay distinct even after caching.
+const signer = { privateKey: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE=', publicKey: 'TLWr9q15+/WrvMr8wmnYXNJlHtS4hbWGnyQa7fCluik=' };
+const migrated = { signer, ethWalletDerivation: 'legacy', signerSeedExposed: true };
+const rotated = { ...migrated, ethWalletDerivation: 'hkdf-v1' };
+
+test('the in-app wallet preserves the migrated address and changes on rotation with the same signer', () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  assert.equal(legacy.address, '0x7E5F4552091A69125d5DfCb7b8C2659029395Bdf');
+  assert.equal(current.address, '0xdBfdca8C361C5C77B654feb98faa3F52Ec6732Ac');
+  assert.equal(getInAppWallet({ signer }).address, current.address);
+  assert.equal(getInAppWallet({ ...migrated, signerSeedExposed: false }).address, current.address);
+  assert.equal(getInAppWallet(migrated).address, legacy.address);
+  assert.equal(getInAppWallet({ signer: { privateKey: btoa('short') } }), undefined);
+  assert.equal(getInAppWallet({ ...migrated, signer: { privateKey: btoa(String.fromCharCode(...Array(32).fill(0))) } }), undefined);
+});
+
+test('tips may resume only from their original address, including older tips with no stored sender', () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  assert.equal(isPendingTipSender(legacy), true);
+  assert.equal(isPendingTipSender(current), false);
+  assert.equal(isPendingTipSender(current, current.address), true);
+  assert.equal(isPendingTipSender(current, legacy.address), false);
+  assert.equal(isPendingTipSender(legacy, current.address), false);
+});
+
+test('the old evm proof verifies for this signer but cannot undo rotation when an external eth wallet is linked', async () => {
+  const legacy = getInAppWallet(migrated);
+  const current = getInAppWallet(rotated);
+  const eth = await createWallet(signer.publicKey);
+  const evm = await createWalletOf(privateKeyToAccount(legacy.privateKey), signer.publicKey);
+  const keyAddress = getKeyAddressFromPkcPrivateKey(signer.privateKey);
+  assert.equal(matchesLegacyEthAddress(signer.privateKey, evm.address), true);
+  assert.equal(verifyWalletProof(evm, keyAddress).outcome, 'valid');
+  const author = { wallets: { eth, evm } };
+  assert.equal(getInAppWallet({ ...migrated, author }).address, legacy.address);
+  assert.equal(getInAppWallet({ ...rotated, author }).address, current.address);
+  assert.equal(getInAppWallet({ signer, author }).address, current.address);
 });
 
 const secp256k1Order = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;

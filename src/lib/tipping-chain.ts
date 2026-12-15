@@ -614,8 +614,6 @@ export const waitForTransaction = async (rpcUrl: string, hash: string, expectedT
   }
 };
 
-export const getWalletAddress = (privateKey: Hex): Address => privateKeyToAccount(privateKey).address;
-
 export const signWalletMessage = (privateKey: Hex, message: string): Promise<Hex> => privateKeyToAccount(privateKey).signMessage({ message });
 
 export interface OnChainTipCheck {
