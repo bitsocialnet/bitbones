@@ -23,6 +23,6 @@ const createBsoNameResolvers = (providers = DEFAULT_ETH_RPC_URLS) => providers.m
 export const createDefaultPkcOptions = ({ dataPath }) => ({
   dataPath,
   kuboRpcClientsOptions: [{ url: 'http://localhost:50019/api/v0' }],
-  httpRoutersOptions: ['https://routing.lol', 'https://peers.pleb.bot', 'https://peers.plebpubsub.xyz', 'https://peers.forumindex.com'],
+  httpRoutersOptions: ['https://peers.pleb.bot', 'https://routing.lol', 'https://routerofbitsocial.xyz', 'https://bsotracker.online'],
   nameResolvers: createBsoNameResolvers(),
 });

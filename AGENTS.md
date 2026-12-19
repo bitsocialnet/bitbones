@@ -53,8 +53,8 @@ Record recurring repository surprises with concrete mitigation in [known-surpris
   anywhere in this repo — not in code, comments, docs, commit messages, or translations. The protocol
   is **Bitsocial**, the low-level library is **PKC** (`pkc-js`, `pkcOptions`, `.pkc` data dir), and
   communities are **communities**, never the old term for them.
-- `peers.pleb.bot` and `peers.plebpubsub.xyz` are third-party routing endpoints owned by someone
-  else. They stay verbatim wherever they already appear, and are the only exception.
+- `peers.pleb.bot` is one of the project's own routing endpoints. It stays verbatim wherever it
+  already appears, and is the only exception.
 - The client is `bitbones`, lowercase.
 
 ### Protocol Hook Rules
