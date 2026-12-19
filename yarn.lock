@@ -1233,15 +1233,15 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@bitsocial/bitsocial-react-hooks@npm:0.9.0":
-  version: 0.9.0
-  resolution: "@bitsocial/bitsocial-react-hooks@npm:0.9.0"
+"@bitsocial/bitsocial-react-hooks@npm:0.9.1":
+  version: 0.9.1
+  resolution: "@bitsocial/bitsocial-react-hooks@npm:0.9.1"
   dependencies:
     "@bitsocial/bso-resolver": "npm:0.3.2"
     "@bitsocial/wordfilter-challenge": "npm:0.5.0"
     "@noble/curves": "npm:2.4.0"
     "@noble/hashes": "npm:2.4.0"
-    "@pkcprotocol/pkc-js": "npm:0.0.194"
+    "@pkcprotocol/pkc-js": "npm:0.0.198"
     "@pkcprotocol/pkc-logger": "npm:0.3.1"
     ethers: "npm:5.8.0"
     localforage: "npm:1.10.0"
@@ -1255,19 +1255,19 @@ __metadata:
     zustand: "npm:4.5.7"
   peerDependencies:
     react: ">=16.8"
-  checksum: 10c0/878e68c11e29924d227dba0a45ea8e3eb10c6ef53c0f66020cff731a0ea80514543b07b7e5b60f73623622bb0f295a461a15a436e34385aef16ab8edaa7d788b
+  checksum: 10c0/4caf2d520e4b45deee244b6bc5559a53ad537d8713ef75b97683c6cf18058980dd40c406d2ac93e18d4bfe9a7e3fce27bc0488280cea8bde4fd5d08d06fea67e
   languageName: node
   linkType: hard
 
-"@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.9.0#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.9.0-accounts-database.patch::locator=bitbones%40workspace%3A.":
-  version: 0.9.0
-  resolution: "@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.9.0#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.9.0-accounts-database.patch::version=0.9.0&hash=730360&locator=bitbones%40workspace%3A."
+"@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.9.1#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.9.1-accounts-database.patch::locator=bitbones%40workspace%3A.":
+  version: 0.9.1
+  resolution: "@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.9.1#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.9.1-accounts-database.patch::version=0.9.1&hash=730360&locator=bitbones%40workspace%3A."
   dependencies:
     "@bitsocial/bso-resolver": "npm:0.3.2"
     "@bitsocial/wordfilter-challenge": "npm:0.5.0"
     "@noble/curves": "npm:2.4.0"
     "@noble/hashes": "npm:2.4.0"
-    "@pkcprotocol/pkc-js": "npm:0.0.194"
+    "@pkcprotocol/pkc-js": "npm:0.0.198"
     "@pkcprotocol/pkc-logger": "npm:0.3.1"
     ethers: "npm:5.8.0"
     localforage: "npm:1.10.0"
@@ -1281,7 +1281,7 @@ __metadata:
     zustand: "npm:4.5.7"
   peerDependencies:
     react: ">=16.8"
-  checksum: 10c0/dc1e6d40b4956b62a0b8881de314a8b52a1a5b35279cac8c645872ae9051554cbb8b19b0fa7fbabb2bea58b545058c6b7734abe8ed540dbbadbb3f831abdcb25
+  checksum: 10c0/7b3213f85948e2dd3f5550e923f4845a1c4d21ca5a364f157453f6536a1bb3bcb0f1f2fc68281a997e0e24567c0b8745a7fe0dfb43b3b3c28161d65c8d96ac3c
   languageName: node
   linkType: hard
 
@@ -5748,9 +5748,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@pkcprotocol/pkc-js@npm:0.0.194":
-  version: 0.0.194
-  resolution: "@pkcprotocol/pkc-js@npm:0.0.194"
+"@pkcprotocol/pkc-js@npm:0.0.198":
+  version: 0.0.198
+  resolution: "@pkcprotocol/pkc-js@npm:0.0.198"
   dependencies:
     "@enhances/with-resolvers": "npm:0.0.5"
     "@helia/bitswap": "npm:4.0.20"
@@ -5818,7 +5818,7 @@ __metadata:
     uuid: "npm:14.0.3"
     ws: "npm:8.23.1"
     zod: "npm:4.6.7"
-  checksum: 10c0/a0da959a73a56ca1d3fbbd5c21546e98f5a831e07cbf07d17c422f8bc38798953e3c53e3dae7ead2a1be5c8f0954dfa4e370e15708345edc196046603f178bc8
+  checksum: 10c0/fe29866d37e577723f6efe1369fa3ceda8d1d145be984908f08223efb85fa736165243253f891eaf4ceafa48b0e1ba7bb162bbf2e517a93b5a191ebc460b6493
   languageName: node
   linkType: hard
 
@@ -7381,7 +7381,7 @@ __metadata:
   version: 0.0.0-use.local
   resolution: "bitbones@workspace:."
   dependencies:
-    "@bitsocial/bitsocial-react-hooks": "npm:0.9.0"
+    "@bitsocial/bitsocial-react-hooks": "npm:0.9.1"
     "@bitsocial/bso-resolver": "npm:0.3.2"
     "@capacitor/android": "npm:7.6.9"
     "@capacitor/app": "npm:7.0.1"
@@ -7396,7 +7396,7 @@ __metadata:
     "@electron-forge/maker-zip": "npm:7.8.0"
     "@electron/rebuild": "npm:3.7.2"
     "@floating-ui/react": "npm:0.27.20"
-    "@pkcprotocol/pkc-js": "npm:0.0.194"
+    "@pkcprotocol/pkc-js": "npm:0.0.198"
     "@playwright/cli": "npm:0.1.24"
     "@reforged/maker-appimage": "npm:5.1.1"
     "@types/memoizee": "npm:0.4.12"
