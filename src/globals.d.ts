@@ -35,7 +35,6 @@ declare global {
     PkcJs?: unknown;
     // exposed by electron/preload.js, and settable from src/main.tsx for local experiments
     defaultPkcOptions?: Record<string, unknown>;
-    pkcRpcAuthKey?: string;
     // set by the profiler via addInitScript before the app loads, to suppress the Agentation toolbar
     __PROFILING__?: boolean;
     // element-source bridge used by the `inspect-elements` skill

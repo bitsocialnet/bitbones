@@ -11,9 +11,5 @@ contextBridge.exposeInMainWorld('defaultPkcOptions', defaultPkcOptions);
 // bitsocial doesn't run the ipfs dht, nfts are only seeded using ipfs dht, so can't use localhost
 // contextBridge.exposeInMainWorld('defaultMediaIpfsGatewayUrl', 'http://localhost:6473')
 
-// receive pkc rpc auth key from main
-ipcRenderer.on('pkc-rpc-auth-key', (event, pkcRpcAuthKey) => contextBridge.exposeInMainWorld('pkcRpcAuthKey', pkcRpcAuthKey));
-ipcRenderer.send('get-pkc-rpc-auth-key');
-
 // uncomment for logs
 // localStorage.debug = 'pkc-js:*,bitsocial-react-hooks:*,bitbones:*'

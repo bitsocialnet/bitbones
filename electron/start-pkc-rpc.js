@@ -38,18 +38,12 @@ const startPkcRpcAutoRestart = async () => {
     try {
       const started = await tcpPortUsed.check(port, '127.0.0.1');
       if (!started) {
-        const pkcWebSocketServer = await PKCRpc.PKCWsServer({ port, pkcOptions: defaultPkcOptions, authKey: pkcRpcAuthKey });
+        // Keep the historical remote endpoint for clients that already hold the server-side auth key.
+        // pkc-js 0.0.194 otherwise defaults to loopback-only; unauthenticated remote requests remain rejected.
+        const pkcWebSocketServer = await PKCRpc.PKCWsServer({ port, listenAddress: '0.0.0.0', pkcOptions: defaultPkcOptions, authKey: pkcRpcAuthKey });
         pkcWebSocketServer.on('error', (e) => console.log('pkc rpc error', e));
 
-        console.log(`pkc rpc: listening on ws://localhost:${port} (local connections only)`);
-        console.log(`pkc rpc: listening on ws://localhost:${port}/${pkcRpcAuthKey} (secret auth key for remote connections)`);
-        pkcWebSocketServer.ws.on('connection', (socket, request) => {
-          console.log('pkc rpc: new connection');
-          // debug raw JSON RPC messages in console
-          if (isDev) {
-            socket.on('message', (message) => console.log(`pkc rpc: ${message.toString()}`));
-          }
-        });
+        console.log(`pkc rpc: listening on port ${port}`);
       }
     } catch (e) {
       console.log('failed starting pkc rpc server', e);
