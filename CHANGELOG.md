@@ -12,24 +12,36 @@
 # [0.4.0](https://github.com/bitsocialnet/bitbones/compare/v0.3.0...v0.4.0) (2026-12-07)
 
 
+### Tipping changes to know
+
+* Tips follow BSIP-24, so communities running the current tipping challenge with fees accept them. The confirm dialog lists each fee with its recipient, and a tip is shown as verified only when its fees check out too. Tip replies in the earlier format, with a single `fee`, are no longer shown. A tip saved as pending by 0.3.0 is converted when it is read ([#61](https://github.com/bitsocialnet/bitbones/pull/61)).
+* An ERC-20 or ERC-721 tip and its ERC-20 fees go out as one transaction. The first such tip makes the in-app wallet an EIP-7702 delegated account (Simple7702Account), and it stays one. Where batching is not available, the tip and its fees are sent separately ([#63](https://github.com/bitsocialnet/bitbones/pull/63)).
+* An owned community's settings load after a reload again, by name or by public key, so the 0.3.0 advice to open them by public key no longer applies ([#58](https://github.com/bitsocialnet/bitbones/issues/58)).
+
+
 ### Bug Fixes
 
 * **community settings:** show an owned community's settings after a reload ([#68](https://github.com/bitsocialnet/bitbones/issues/68)) ([dd59429](https://github.com/bitsocialnet/bitbones/commit/dd594298fd30a743cc07f83ae7d85b5dea3e8385)), closes [#58](https://github.com/bitsocialnet/bitbones/issues/58) [#56](https://github.com/bitsocialnet/bitbones/issues/56)
 * **submit:** open the submit form before the account has loaded ([#64](https://github.com/bitsocialnet/bitbones/issues/64)) ([c8c4096](https://github.com/bitsocialnet/bitbones/commit/c8c40967fd7ffa0addd0b65d6631ab635bde3831))
-* **tipping:** close the account-edit races and the smaller gaps left from the tipping review ([#62](https://github.com/bitsocialnet/bitbones/issues/62)) ([f1fe5d5](https://github.com/bitsocialnet/bitbones/commit/f1fe5d5c2fed9db2a1aefa5099340c1c5ed82eb2)), closes [#60](https://github.com/bitsocialnet/bitbones/issues/60) [#42](https://github.com/bitsocialnet/bitbones/issues/42)
-* **tipping:** close the rest of the gaps from the tipping review ([#65](https://github.com/bitsocialnet/bitbones/issues/65)) ([edb54b2](https://github.com/bitsocialnet/bitbones/commit/edb54b26f45d1be7d8dd3c10671cbd12e988fbe8)), closes [#60](https://github.com/bitsocialnet/bitbones/issues/60) [#42](https://github.com/bitsocialnet/bitbones/issues/42) [#29](https://github.com/bitsocialnet/bitbones/issues/29) [#42](https://github.com/bitsocialnet/bitbones/issues/42)
+* **tipping:** close the account-edit races and the smaller gaps left from the tipping review ([#62](https://github.com/bitsocialnet/bitbones/issues/62)) ([f1fe5d5](https://github.com/bitsocialnet/bitbones/commit/f1fe5d5c2fed9db2a1aefa5099340c1c5ed82eb2))
+* **tipping:** close the rest of the gaps from the tipping review ([#65](https://github.com/bitsocialnet/bitbones/issues/65)) ([edb54b2](https://github.com/bitsocialnet/bitbones/commit/edb54b26f45d1be7d8dd3c10671cbd12e988fbe8)), closes [#42](https://github.com/bitsocialnet/bitbones/issues/42)
 * **tipping:** follow BSIP-24 for the token list, the claim, fees and verification ([#61](https://github.com/bitsocialnet/bitbones/issues/61)) ([b9e895c](https://github.com/bitsocialnet/bitbones/commit/b9e895c1f87cebc3c84bec4ce6ec0d3b516461d2)), closes [#60](https://github.com/bitsocialnet/bitbones/issues/60)
-* **tipping:** say that a batched tip is one transaction while it is mined ([#69](https://github.com/bitsocialnet/bitbones/issues/69)) ([0bc7dde](https://github.com/bitsocialnet/bitbones/commit/0bc7ddeb756cc3ca879d75278eb55b2fa0eb8fe8))
 * **tipping:** show the tipper their own tip after a reload ([#66](https://github.com/bitsocialnet/bitbones/issues/66)) ([b5f0ab8](https://github.com/bitsocialnet/bitbones/commit/b5f0ab821d92e5eaca150c50401ff0293ce71006))
 
 
 ### Features
 
-* **tipping:** send a token tip and its token fees as one transaction ([#63](https://github.com/bitsocialnet/bitbones/issues/63)) ([8d2e53b](https://github.com/bitsocialnet/bitbones/commit/8d2e53b530d3f51c1c8654f1147c875939544d6d)), closes [#60](https://github.com/bitsocialnet/bitbones/issues/60) [#42](https://github.com/bitsocialnet/bitbones/issues/42) [#29](https://github.com/bitsocialnet/bitbones/issues/29)
+* **tipping:** send a token tip and its token fees as one transaction ([#63](https://github.com/bitsocialnet/bitbones/issues/63)) ([8d2e53b](https://github.com/bitsocialnet/bitbones/commit/8d2e53b530d3f51c1c8654f1147c875939544d6d)), closes [#29](https://github.com/bitsocialnet/bitbones/issues/29)
 
 
 
 # [0.3.0](https://github.com/bitsocialnet/bitbones/compare/v0.2.0...v0.3.0) (2026-12-05)
+
+
+### Community names and older links
+
+* bitbones now uses the current Bitsocial name registry. Open public communities using their `.bso` name or public key. Older `.eth` post and reply links offer a direct link to the same post or reply on 5archive when available ([#57](https://github.com/bitsocialnet/bitbones/pull/57)).
+* If a local `.eth` community's settings open blank after a reload, open its settings using the community's public key ([#58](https://github.com/bitsocialnet/bitbones/issues/58)).
 
 
 ### Bug Fixes
@@ -69,8 +81,13 @@
 * **ci:** cache packages and parallelize verification ([50c5e02](https://github.com/bitsocialnet/bitbones/commit/50c5e0225c0e0a1fdd578370f56a75cf0b54a717))
 
 
+### BREAKING CHANGES
 
-# [0.1.0](https://github.com/bitsocialnet/bitbones/compare/6119138d5c5681127838a7033b276ae3de8a569b...v0.1.0) (2026-11-16)
+* **challenge modal:** challenge answers now use the keyed format that upgraded Bitsocial nodes require. Communities whose nodes have not upgraded reject challenge answers from this version until their operators upgrade.
+
+
+
+# 0.1.0 (2026-11-16)
 
 
 ### Bug Fixes
@@ -106,7 +123,7 @@
 * **devtools:** add automated React render checks ([e6e529f](https://github.com/bitsocialnet/bitbones/commit/e6e529f287b0fb4ea855a6dcb87e3c733b279806))
 * **jev:** add blind translation review workflow ([8e7f59a](https://github.com/bitsocialnet/bitbones/commit/8e7f59aa8b45f7a30dbb196708999b1e04f49e2b))
 * **jev:** add contrastive translation evaluation ([b8a6140](https://github.com/bitsocialnet/bitbones/commit/b8a6140a62c280d1458ab4c9b9344e3c46bb14be))
-* port plebones to bitsocial as bitbones ([6119138](https://github.com/bitsocialnet/bitbones/commit/6119138d5c5681127838a7033b276ae3de8a569b))
+* introduce the Bitsocial client as bitbones ([6119138](https://github.com/bitsocialnet/bitbones/commit/6119138d5c5681127838a7033b276ae3de8a569b))
 * **release:** ship a release manifest in the HTML archive ([#26](https://github.com/bitsocialnet/bitbones/issues/26)) ([553f9e7](https://github.com/bitsocialnet/bitbones/commit/553f9e7bae2b1681abf3c6491d36a20037cfad39)), closes [#24](https://github.com/bitsocialnet/bitbones/issues/24)
 * **release:** sign the release manifest ([41c4109](https://github.com/bitsocialnet/bitbones/commit/41c4109e24529074675c0c93c144eba448993225)), closes [#25](https://github.com/bitsocialnet/bitbones/issues/25)
 * **routing:** drop the /p/ prefix from community urls ([b351e20](https://github.com/bitsocialnet/bitbones/commit/b351e20309130e658ce34d2a27756698b66b7c22))
