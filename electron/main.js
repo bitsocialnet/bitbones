@@ -1,7 +1,6 @@
 import './log.js';
-import { app, BrowserWindow, Menu, MenuItem, Tray, screen as electronScreen, shell, dialog, ipcMain, clipboard, ClipboardItem } from 'electron';
+import { app, BrowserWindow, Menu, MenuItem, Tray, screen as electronScreen, shell, dialog, clipboard, ClipboardItem } from 'electron';
 import isDev from 'electron-is-dev';
-import fs from 'fs';
 import path from 'path';
 import EnvPaths from 'env-paths';
 import startIpfs from './start-ipfs.js';
@@ -33,11 +32,6 @@ startIpfs.onStarted = () => {
   startIpfsError = undefined;
   startIpfsErrorShown = false;
 };
-
-// send pkc rpc auth key to renderer
-const pkcDataPath = !isDev ? EnvPaths('pkc', { suffix: false }).data : path.join(dirname, '..', '.pkc');
-const pkcRpcAuthKey = fs.readFileSync(path.join(pkcDataPath, 'auth-key'), 'utf8');
-ipcMain.on('get-pkc-rpc-auth-key', (event) => event.reply('pkc-rpc-auth-key', pkcRpcAuthKey));
 
 // use common user agent instead of electron so img, video, audio, iframe elements don't get blocked
 // https://www.whatismybrowser.com/guides/the-latest-version/chrome

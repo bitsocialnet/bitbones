@@ -42,14 +42,6 @@ const startPkcRpcAutoRestart = async () => {
         pkcWebSocketServer.on('error', (e) => console.log('pkc rpc error', e));
 
         console.log(`pkc rpc: listening on ws://localhost:${port} (local connections only)`);
-        console.log(`pkc rpc: listening on ws://localhost:${port}/${pkcRpcAuthKey} (secret auth key for remote connections)`);
-        pkcWebSocketServer.ws.on('connection', (socket, request) => {
-          console.log('pkc rpc: new connection');
-          // debug raw JSON RPC messages in console
-          if (isDev) {
-            socket.on('message', (message) => console.log(`pkc rpc: ${message.toString()}`));
-          }
-        });
       }
     } catch (e) {
       console.log('failed starting pkc rpc server', e);
