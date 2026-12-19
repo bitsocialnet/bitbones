@@ -69,6 +69,7 @@ const downloads = [
   .join('\n\n');
 
 const introductions = {
+  '0.4.1': 'This release keeps desktop RPC credentials out of logs, updates network routing and preserves your tipping wallet during account upgrades.',
   '0.1.0':
     'This release introduces bitbones as a developer client for inspecting Bitsocial feeds, communities, posts, and runtime logs across web, desktop, and Android.',
   '0.2.0':

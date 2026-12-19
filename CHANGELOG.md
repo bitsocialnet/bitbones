@@ -1,3 +1,14 @@
+## [0.4.1](https://github.com/bitsocialnet/bitbones/compare/v0.4.0...v0.4.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **deps:** upgrade hooks and pkc-js for local RPC safety ([#75](https://github.com/bitsocialnet/bitbones/issues/75)) ([9418961](https://github.com/bitsocialnet/bitbones/commit/941896122bf140d3043484b054b037b35be921ba))
+* **electron:** replace third-party HTTP routers in the defaults ([#74](https://github.com/bitsocialnet/bitbones/issues/74)) ([035b10f](https://github.com/bitsocialnet/bitbones/commit/035b10f1e271596c48f76027a3fe31b0b2b4ec7c)), closes [pkcprotocol/pkc-js#729](https://github.com/pkcprotocol/pkc-js/issues/729)
+* **tips:** preserve the sending wallet across the hooks 0.8.0 upgrade ([#73](https://github.com/bitsocialnet/bitbones/issues/73)) ([5935df7](https://github.com/bitsocialnet/bitbones/commit/5935df791a2bef6dec65deb5cb99fc28706c33b7))
+
+
+
 # [0.4.0](https://github.com/bitsocialnet/bitbones/compare/v0.3.0...v0.4.0) (2026-12-07)
 
 
