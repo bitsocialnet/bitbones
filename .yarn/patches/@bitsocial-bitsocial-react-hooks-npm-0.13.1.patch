@@ -30,3 +30,18 @@ index 55b24ba388a5f0824b93a7a389223cae62b7124f..68d4cf444f4d8382a620a4125862ba51
                      account.ethWalletDerivation = "legacy";
                  }
              }
+diff --git a/dist/lib/wordfilters.js b/dist/lib/wordfilters.js
+--- a/dist/lib/wordfilters.js
++++ b/dist/lib/wordfilters.js
+@@ -108,5 +108,11 @@
+         if (replacement !== value)
+             output = setOwnPath(output, fieldName, replacement);
+     }
++    // Bitbones has no confirmation step for changes to the selected target.
++    // Reject before signing or saving a vote, post or reply.
++    if (publicationType === "vote" && output.vote.commentCid !== publication.commentCid)
++        throw Error("Community wordfilters changed the vote target");
++    if (publicationType === "comment" && output.comment.link !== publication.link)
++        throw Error("Community wordfilters changed the submitted link");
+     return output[publicationType];
+ };

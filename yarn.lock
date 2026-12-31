@@ -1259,9 +1259,9 @@ __metadata:
   languageName: node
   linkType: hard
 
-"@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.13.1#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.13.1-accounts-database.patch::locator=bitbones%40workspace%3A.":
+"@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.13.1#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.13.1.patch::locator=bitbones%40workspace%3A.":
   version: 0.13.1
-  resolution: "@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.13.1#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.13.1-accounts-database.patch::version=0.13.1&hash=730360&locator=bitbones%40workspace%3A."
+  resolution: "@bitsocial/bitsocial-react-hooks@patch:@bitsocial/bitsocial-react-hooks@npm%3A0.13.1#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.13.1.patch::version=0.13.1&hash=d56f82&locator=bitbones%40workspace%3A."
   dependencies:
     "@bitsocial/bso-resolver": "npm:0.3.2"
     "@bitsocial/wordfilter-challenge": "npm:0.5.4"
@@ -1281,7 +1281,7 @@ __metadata:
     zustand: "npm:4.5.7"
   peerDependencies:
     react: ">=16.8"
-  checksum: 10c0/17168ed759d9375ed24fcf8932c0fe5f485ab8a40ca6c55660efbb94858b74916b3cd541eaf56bcef046202c4a645ecefa6c4faa3ae12c4c68a01e304e98f1b0
+  checksum: 10c0/ec007c34f6b8e19d49454826970aa3fad75fafd78543957f8b91ddf078070a8b3b4a79376d0dff2c267e5c36224d71777f90e1731b67fa3c1bc0f1ad7bf7b82a
   languageName: node
   linkType: hard
 

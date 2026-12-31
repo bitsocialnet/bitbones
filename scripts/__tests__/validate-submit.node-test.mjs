@@ -14,3 +14,29 @@ test('missing title is reported first', () => {
 test('missing community is reported', () => {
   assert.equal(getSubmitError({ title: 'hello' }), 'missing community');
 });
+
+// Exercise the installed Yarn patch, including the code shared by posts and replies.
+const { applyCommunityWordfilters } = await import(new URL('./lib/wordfilters.js', import.meta.resolve('@bitsocial/bitsocial-react-hooks')));
+const challenges = [
+  {
+    publicOptions: {
+      'wordfilter/v1/fieldNames': JSON.stringify(['vote.commentCid', 'comment.link', 'comment.content']),
+      'wordfilter/v1/rules': JSON.stringify([{ src: 'first', dst: 'second' }]),
+    },
+  },
+];
+
+test('a community rule cannot redirect a vote or withdrawal', () => {
+  for (const vote of [1, -1, 0]) {
+    assert.throws(() => applyCommunityWordfilters('vote', { commentCid: 'first', vote }, challenges), /vote target/);
+  }
+});
+
+test('reject redirected post and reply links while still filtering text', () => {
+  for (const parentCid of [undefined, 'parent']) {
+    const comment = { parentCid, link: 'https://first.example', content: 'first' };
+    assert.throws(() => applyCommunityWordfilters('comment', comment, challenges), /link/);
+    const safe = { ...comment, link: 'https://unchanged.example' };
+    assert.deepEqual(applyCommunityWordfilters('comment', safe, challenges), { ...safe, content: 'second' });
+  }
+});
