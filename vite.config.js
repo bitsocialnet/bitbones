@@ -3,8 +3,10 @@ import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
-import { nodePolyfills } from 'vite-plugin-node-polyfills';
 import { VitePWA } from 'vite-plugin-pwa';
+
+// Inject only where used, so browser dependencies get Buffer and process without replacing globals.
+const inject = { Buffer: ['buffer', 'Buffer'], process: 'process' };
 
 const packageJson = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8'));
 const appVersion = packageJson.version;
@@ -59,6 +61,7 @@ function appVersionMetadataPlugin() {
 // https://vite.dev/config/
 export default defineConfig({
   define: {
+    global: 'self',
     'import.meta.env.VITE_APP_VERSION': JSON.stringify(appVersion),
     'import.meta.env.VITE_COMMIT_REF': JSON.stringify(commitRef),
     // shown in the status bar, the dependencies are pinned to exact versions
@@ -71,9 +74,6 @@ export default defineConfig({
 
     // @vitejs/plugin-react 6 returns an array of plugins
     ...react(),
-
-    // a lot of dependencies need node polyfills
-    nodePolyfills(),
 
     // set up pwa / service worker
     VitePWA({
@@ -127,11 +127,23 @@ export default defineConfig({
   // electron uses file:// urls, so need base ./
   base: './',
 
+  optimizeDeps: { rolldownOptions: { transform: { inject } } },
   resolve: {
-    alias: isProfilingBuild ? { 'react-dom/client': 'react-dom/profiling' } : {},
+    // Only the Node built-ins used in the browser. Leave crypto to the browser builds of dependencies.
+    alias: {
+      ...(isProfilingBuild ? { 'react-dom/client': 'react-dom/profiling' } : {}),
+      assert: 'assert',
+      buffer: 'buffer',
+      events: 'events',
+      process: 'process',
+      stream: 'stream-browserify',
+      'node:stream': 'stream-browserify',
+      util: 'util/',
+    },
   },
 
   build: {
+    rolldownOptions: { transform: { inject } },
     // usually vite uses 'dist', but we want to use 'dist' for electron
     outDir: isProfilingBuild ? 'build-profile' : 'build',
 
