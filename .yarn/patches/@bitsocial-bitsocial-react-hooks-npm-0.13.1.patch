@@ -38,9 +38,9 @@ diff --git a/dist/lib/wordfilters.js b/dist/lib/wordfilters.js
              output = setOwnPath(output, fieldName, replacement);
      }
 +    // Bitbones has no confirmation step for changes to the selected target.
-+    // Reject before signing or saving a vote, post or reply.
-+    if (publicationType === "vote" && output.vote.commentCid !== publication.commentCid)
-+        throw Error("Community wordfilters changed the vote target");
++    // Reject before signing or saving the publication.
++    if (output[publicationType].commentCid !== publication.commentCid)
++        throw Error(`Community wordfilters changed the ${publicationType} target`);
 +    if (publicationType === "comment" && output.comment.link !== publication.link)
 +        throw Error("Community wordfilters changed the submitted link");
      return output[publicationType];

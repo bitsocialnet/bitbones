@@ -20,7 +20,7 @@ const { applyCommunityWordfilters } = await import(new URL('./lib/wordfilters.js
 const challenges = [
   {
     publicOptions: {
-      'wordfilter/v1/fieldNames': JSON.stringify(['vote.commentCid', 'comment.link', 'comment.content']),
+      'wordfilter/v1/fieldNames': JSON.stringify(['vote.commentCid', 'commentModeration.commentCid', 'commentEdit.commentCid', 'comment.link', 'comment.content']),
       'wordfilter/v1/rules': JSON.stringify([{ src: 'first', dst: 'second' }]),
     },
   },
@@ -40,3 +40,11 @@ test('reject redirected post and reply links while still filtering text', () => 
     assert.deepEqual(applyCommunityWordfilters('comment', safe, challenges), { ...safe, content: 'second' });
   }
 });
+
+for (const type of ['commentModeration', 'commentEdit']) {
+  test(`a community rule cannot redirect a ${type} action`, () => {
+    assert.throws(() => applyCommunityWordfilters(type, { commentCid: 'first' }, challenges), /target/);
+    const unchanged = { commentCid: 'untouched' };
+    assert.deepEqual(applyCommunityWordfilters(type, unchanged, challenges), unchanged);
+  });
+}
