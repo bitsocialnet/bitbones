@@ -78,6 +78,8 @@ jobs:
         run: yarn release:manifest:test
       - name: Test submit validation
         run: yarn submit:test
+      - name: Test Open Graph parsing
+        run: node --test scripts/__tests__/open-graph.node-test.mjs
       - name: Test release notes
         run: node --test scripts/__tests__/release-body.node-test.mjs
       - name: Test challenge modal answers

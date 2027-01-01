@@ -149,6 +149,8 @@
     "portless": "0.17.0"
   },
   "resolutions": {
+    "domutils@npm:^3.0.1": "patch:domutils@npm%3A4.1.2#./.yarn/patches/domutils-4.1.2.patch",
+    "domutils@npm:^3.2.2": "patch:domutils@npm%3A4.1.2#./.yarn/patches/domutils-4.1.2.patch",
     "@bitsocial/bitsocial-react-hooks@npm:0.13.1": "patch:@bitsocial/bitsocial-react-hooks@npm%3A0.13.1#./.yarn/patches/@bitsocial-bitsocial-react-hooks-npm-0.13.1.patch",
     "@pkcprotocol/pkc-js": "0.0.200",
     "@libp2p/gossipsub": "17.2.1",
